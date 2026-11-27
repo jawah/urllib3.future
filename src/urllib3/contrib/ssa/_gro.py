@@ -15,16 +15,19 @@ import errno
 import socket
 import struct
 import sys
-from collections import deque
 import typing
+from collections import deque
+from time import monotonic
 
 
-from ..._constant import UDP_LINUX_GRO, UDP_LINUX_SEGMENT
+from ..._constant import UDP_LINUX_GRO, UDP_LINUX_SEGMENT, UDP_MAX_RECV_BURST
+from ...util.wait import wait_for_read
 
 __all__ = (
     "create_udp_endpoint",
     "open_dgram_connection",
     "sync_recv_gro",
+    "sync_recv_dgram",
     "sync_sendmsg_gso",
     "sync_send_dgram",
     "GenericSegmentOffloadUnsupported",
@@ -284,10 +287,57 @@ _WSAEMSGSIZE_WINERROR: typing.Final = 10040
 
 
 def _is_msg_too_big(exc: OSError) -> bool:
-    """Return True when *exc* means the datagram exceeded the path MTU."""
+    """Return True for a datagram size error reported by the socket."""
     if exc.errno in _MSG_TOO_BIG_ERRNOS:
         return True
     return getattr(exc, "winerror", None) == _WSAEMSGSIZE_WINERROR
+
+
+def sync_recv_dgram(
+    sock: socket.socket, bufsize: int, *, gro: bool, burst: bool = False
+) -> bytes | list[bytes]:
+    """Receive QUIC datagrams, skipping recoverable datagram size errors."""
+
+    def receive() -> bytes | list[bytes] | None:
+        try:
+            return sync_recv_gro(sock, bufsize) if gro else sock.recv(bufsize)
+        except OSError as exc:
+            # Linux can report a previous send's path MTU error here. Winsock
+            # also reports WSAEMSGSIZE after truncating an incoming datagram.
+            if _is_msg_too_big(exc):
+                return None
+            raise
+
+    started = monotonic()
+    data = receive()
+    if data is None:
+        timeout = sock.gettimeout()
+        deadline = started + timeout if timeout else None
+        try:
+            while data is None:
+                if deadline is not None:
+                    remaining = deadline - monotonic()
+                    if remaining <= 0:
+                        raise socket.timeout("timed out")
+                    sock.settimeout(remaining)
+                data = receive()
+        finally:
+            if deadline is not None:
+                sock.settimeout(timeout)
+
+    if not burst or not data:
+        return data
+
+    datagrams = data if isinstance(data, list) else [data]
+    while len(datagrams) < UDP_MAX_RECV_BURST and wait_for_read(sock, timeout=0):
+        pending = receive()
+        if pending is None:
+            break
+        if isinstance(pending, list):
+            datagrams.extend(pending)
+        else:
+            datagrams.append(pending)
+    return datagrams if len(datagrams) > 1 else data
 
 
 def sync_send_dgram(sock: socket.socket, data: bytes) -> None:

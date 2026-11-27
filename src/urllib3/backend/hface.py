@@ -14,7 +14,6 @@ from .._constant import (
     DEFAULT_BLOCKSIZE,
     DEFAULT_KEEPALIVE_DELAY,
     UDP_DEFAULT_BLOCKSIZE,
-    UDP_MAX_RECV_BURST,
     responses,
     HTTP1_ONLY_HEADERS,
     DEFAULT_BACKGROUND_WATCH_WINDOW,
@@ -43,7 +42,7 @@ from ..contrib.ssa._gro import (
     GenericSegmentOffloadUnsupported,
     _sock_has_gro,
     _sock_has_gso,
-    sync_recv_gro,
+    sync_recv_dgram,
     sync_send_dgram,
     sync_sendmsg_gso,
 )
@@ -923,28 +922,15 @@ class HfaceBackend(BaseBackend):
 
         try:
             try:
-                if self._dgram_gro_enabled:
-                    peek_data = sync_recv_gro(self.sock, self.blocksize)
+                if self._svn is HttpVersion.h3:
+                    peek_data = sync_recv_dgram(
+                        self.sock,
+                        self.blocksize,
+                        gro=self._dgram_gro_enabled,
+                        burst=True,
+                    )
                 else:
                     peek_data = self.sock.recv(self.blocksize)
-                if self._svn is HttpVersion.h3 and peek_data:
-                    datagrams = (
-                        peek_data if isinstance(peek_data, list) else [peek_data]
-                    )
-                    while len(datagrams) < UDP_MAX_RECV_BURST and wait_for_read(
-                        self.sock, timeout=0
-                    ):
-                        pending = (
-                            sync_recv_gro(self.sock, self.blocksize)
-                            if self._dgram_gro_enabled
-                            else self.sock.recv(self.blocksize)
-                        )
-                        if isinstance(pending, list):
-                            datagrams.extend(pending)
-                        else:
-                            datagrams.append(pending)
-                    if len(datagrams) > 1:
-                        peek_data = datagrams
             except (SocketTimeout, BlockingIOError):
                 return False
             except OSError:
@@ -1069,31 +1055,12 @@ class HfaceBackend(BaseBackend):
                 sub = SubTimeout(sock, next_timer, send_pending)
                 try:
                     with sub:
-                        if gro_enabled:
-                            data_in = sync_recv_gro(sock, blocksize)
+                        if is_quic:
+                            data_in = sync_recv_dgram(
+                                sock, blocksize, gro=gro_enabled, burst=True
+                            )
                         else:
                             data_in = sock.recv(blocksize)
-                        if is_quic and data_in:
-                            datagrams = (
-                                data_in if isinstance(data_in, list) else [data_in]
-                            )
-                            # drain pending datagrams.
-                            # avoid invoke QUIC state machine eagerly
-                            # on each datagram received. too much effort.
-                            while len(datagrams) < UDP_MAX_RECV_BURST and wait_for_read(
-                                sock, timeout=0
-                            ):
-                                pending = (
-                                    sync_recv_gro(sock, blocksize)
-                                    if gro_enabled
-                                    else sock.recv(blocksize)
-                                )
-                                if isinstance(pending, list):
-                                    datagrams.extend(pending)
-                                else:
-                                    datagrams.append(pending)
-                            if len(datagrams) > 1:
-                                data_in = datagrams
                 except (
                     ConnectionAbortedError,
                     ConnectionResetError,
@@ -1639,8 +1606,10 @@ class HfaceBackend(BaseBackend):
             next_timer = self._protocol.next_timer() if _has_next_timer else None  # type: ignore[union-attr]
             sub = SubTimeout(self.sock, next_timer, send_pending)
             with sub:
-                if self._dgram_gro_enabled:
-                    data_in = sync_recv_gro(self.sock, self.blocksize)
+                if self._svn is HttpVersion.h3:
+                    data_in = sync_recv_dgram(
+                        self.sock, self.blocksize, gro=self._dgram_gro_enabled
+                    )
                 else:
                     data_in = self.sock.recv(self.blocksize)
 
@@ -2016,8 +1985,10 @@ class HfaceBackend(BaseBackend):
                 next_timer = self._protocol.next_timer() if _has_next_timer else None  # type: ignore[union-attr]
                 sub = SubTimeout(self.sock, next_timer, send_pending)
                 with sub:
-                    if self._dgram_gro_enabled:
-                        data_in = sync_recv_gro(self.sock, self.blocksize)
+                    if self._svn is HttpVersion.h3:
+                        data_in = sync_recv_dgram(
+                            self.sock, self.blocksize, gro=self._dgram_gro_enabled
+                        )
                     else:
                         data_in = self.sock.recv(self.blocksize)
 

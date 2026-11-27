@@ -11,6 +11,62 @@ from urllib3._constant import UDP_LINUX_GRO, UDP_LINUX_SEGMENT
 from urllib3.contrib.ssa import _gro
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux UDP path MTU errors")
+@pytest.mark.parametrize("gro", [False, True])
+@pytest.mark.parametrize(
+    "failure_at,code",
+    [(1, errno.EMSGSIZE), (2, errno.EMSGSIZE), (1, errno.ECONNREFUSED)],
+)
+def test_quic_receive_handles_pending_socket_error(
+    gro: bool, failure_at: int, code: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    method = "recvmsg" if gro else "recv"
+    receive = getattr(socket.socket, method)
+    reads = 0
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver, socket.socket(
+        socket.AF_INET, socket.SOCK_DGRAM
+    ) as sender:
+
+        def read(sock: socket.socket, *args: Any) -> Any:
+            nonlocal reads
+            if sock is receiver:
+                reads += 1
+                if reads == failure_at:
+                    raise OSError(code, "pending UDP error")
+            return receive(sock, *args)
+
+        monkeypatch.setattr(socket.socket, method, read)
+        receiver.bind(("127.0.0.1", 0))
+        receiver.settimeout(1)
+        for packet in (b"first", b"second"):
+            sender.sendto(packet, receiver.getsockname())
+        if code == errno.ECONNREFUSED:
+            with pytest.raises(ConnectionRefusedError):
+                _gro.sync_recv_dgram(receiver, 1500, gro=gro, burst=True)
+            return
+        data = _gro.sync_recv_dgram(receiver, 1500, gro=gro, burst=True)
+        if failure_at == 1:
+            assert data == [b"first", b"second"]
+        else:
+            assert data == b"first"
+            assert _gro.sync_recv_dgram(receiver, 1500, gro=gro) == b"second"
+        assert receiver.gettimeout() == 1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Winsock UDP truncation")
+def test_quic_receive_skips_truncated_windows_datagram() -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver, socket.socket(
+        socket.AF_INET, socket.SOCK_DGRAM
+    ) as sender:
+        receiver.bind(("127.0.0.1", 0))
+        receiver.settimeout(1)
+        sender.connect(receiver.getsockname())
+        sender.send(b"oversized")
+        sender.send(b"next")
+        assert _gro.sync_recv_dgram(receiver, 4, gro=False) == b"next"
+
+
 def test_sync_datagram_send_propagates_connection_error() -> None:
     failure = ConnectionRefusedError(errno.ECONNREFUSED, "injected send failure")
 
