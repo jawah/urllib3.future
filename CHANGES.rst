@@ -1,3 +1,10 @@
+2.25.908 (2026-11-27)
+=====================
+
+- Fixed a bug that could cause synchronous HTTP/3 and DNS-over-QUIC requests to fail
+  with a "Message too long" ``OSError`` on a UDP read when an earlier outgoing datagram
+  exceeded the path MTU.
+
 2.25.907 (2026-11-19)
 =====================
 
