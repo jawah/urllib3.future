@@ -4,9 +4,9 @@ import enum
 import socket
 import time
 import typing
-from base64 import b64encode
+from binascii import b2a_base64
 from datetime import datetime, timedelta
-from secrets import token_bytes
+from os import urandom
 
 if typing.TYPE_CHECKING:
     from ssl import SSLSocket, SSLContext, TLSVersion
@@ -463,7 +463,7 @@ class ResponsePromise:
         request_headers: list[tuple[bytes, bytes]],
         **parameters: typing.Any,
     ) -> None:
-        self._uid: str = b64encode(token_bytes(16)).decode("ascii")
+        self._uid: str = b2a_base64(urandom(16), newline=False).decode("ascii")
         self._conn: BaseBackend = conn
         self._stream_id: int = stream_id
         self._response: LowLevelResponse | AsyncLowLevelResponse | None = None
