@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import select
 import socket
 import struct
 import sys
@@ -21,6 +22,7 @@ from time import monotonic
 
 
 from ..._constant import UDP_LINUX_GRO, UDP_LINUX_SEGMENT, UDP_MAX_RECV_BURST
+from ...util import wait as socket_wait
 from ...util.wait import wait_for_read
 
 __all__ = (
@@ -329,7 +331,19 @@ def sync_recv_dgram(
         return data
 
     datagrams = data if isinstance(data, list) else [data]
-    while len(datagrams) < UDP_MAX_RECV_BURST and wait_for_read(sock, timeout=0):
+    poll = None
+    if (
+        len(datagrams) < UDP_MAX_RECV_BURST
+        and sys.platform == "linux"
+        and socket_wait.wait_for_socket is socket_wait.poll_wait_for_socket
+    ):
+        poller = select.poll()
+        poller.register(sock, select.POLLIN)
+        poll = poller.poll
+
+    while len(datagrams) < UDP_MAX_RECV_BURST:
+        if not (poll(0) if poll is not None else wait_for_read(sock, timeout=0)):
+            break
         pending = receive()
         if pending is None:
             break
