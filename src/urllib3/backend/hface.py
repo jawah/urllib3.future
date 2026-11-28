@@ -33,6 +33,7 @@ from ..contrib.hface.events import (
     DataReceived,
     EarlyHeadersReceived,
     Event,
+    GoawayReceived,
     HandshakeCompleted,
     HeadersReceived,
     StreamResetReceived,
@@ -995,7 +996,6 @@ class HfaceBackend(BaseBackend):
         is_quic = self._svn is HttpVersion.h3
 
         _has_next_timer = hasattr(protocol, "next_timer")
-        _proto_exc = protocol.exceptions()
 
         def send_pending() -> None:
             nonlocal gso_enabled
@@ -1105,7 +1105,7 @@ class HfaceBackend(BaseBackend):
                     ):
                         try:
                             protocol.eof_received()
-                        except _proto_exc as e:  # Defensive:
+                        except protocol.exceptions() as e:  # Defensive:
                             # overly protective, we hide exception that are behind urllib3.
                             # should not happen, but one truly never known.
                             raise ProtocolError(e) from e  # Defensive:
@@ -1115,7 +1115,7 @@ class HfaceBackend(BaseBackend):
                     if isinstance(data_in, list):
                         try:
                             protocol.many_bytes_received(data_in)  # type: ignore[union-attr]
-                        except _proto_exc as e:
+                        except protocol.exceptions() as e:
                             if hasattr(e, "expected_length") and hasattr(
                                 e, "actual_length"
                             ):
@@ -1127,7 +1127,7 @@ class HfaceBackend(BaseBackend):
                     else:
                         try:
                             protocol.bytes_received(data_in)
-                        except _proto_exc as e:
+                        except protocol.exceptions() as e:
                             # h2 has a dedicated exception for IncompleteRead (InvalidBodyLengthError)
                             # we convert the exception to our "IncompleteRead" instead.
                             if hasattr(e, "expected_length") and hasattr(
@@ -1261,7 +1261,8 @@ class HfaceBackend(BaseBackend):
                                 data_in_len += data_in_len_from(event)
                             except AttributeError:
                                 pass
-                    else:
+                    # The protocol already recorded the handshake or graceful shutdown.
+                    elif not isinstance(event, (HandshakeCompleted, GoawayReceived)):
                         reshelve_events.append(event)
 
                 # Finish inspecting queued events before accepting the handshake.
@@ -1809,16 +1810,7 @@ class HfaceBackend(BaseBackend):
         # ...in the sense that we spoke with the remote peer.
         self._last_used_at = time.monotonic()
 
-        headers = HTTPHeaderDict()
-        status: int | None = None
-
-        for raw_header, raw_value in head_event.headers:
-            # special headers that represent (usually) the HTTP response status, version and reason.
-            if status is None and raw_header[0] == 0x3A:
-                if raw_header == b":status":
-                    status = int(raw_value)
-            else:
-                headers.add(raw_header.decode("ascii"), raw_value.decode("iso-8859-1"))
+        headers, status = HTTPHeaderDict._from_response_headers(head_event.headers)
 
         # this should be unreachable
         if status is None:

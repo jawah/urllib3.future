@@ -33,6 +33,7 @@ from ...contrib.hface.events import (
     DataReceived,
     EarlyHeadersReceived,
     Event,
+    GoawayReceived,
     HandshakeCompleted,
     HeadersReceived,
     StreamResetReceived,
@@ -926,7 +927,6 @@ class AsyncHfaceBackend(AsyncBaseBackend):
         blocksize = self.blocksize
         is_h3 = self._svn is HttpVersion.h3
         _has_next_timer = hasattr(protocol, "next_timer")
-        _proto_exc = protocol.exceptions()
 
         async def send_pending() -> None:
             tbs: list[bytes] = []
@@ -1003,7 +1003,7 @@ class AsyncHfaceBackend(AsyncBaseBackend):
                     ):
                         try:
                             protocol.eof_received()
-                        except _proto_exc as e:  # Defensive: built-in EOF handlers report termination through events.
+                        except protocol.exceptions() as e:  # Defensive: built-in EOF handlers report termination through events.
                             # overly protective, we hide exception that are behind urllib3.
                             # should not happen, but one truly never known.
                             raise ProtocolError(e) from e  # Defensive:
@@ -1013,7 +1013,7 @@ class AsyncHfaceBackend(AsyncBaseBackend):
                     if isinstance(data_in, list):
                         try:
                             protocol.many_bytes_received(data_in)  # type: ignore[union-attr]
-                        except _proto_exc as e:
+                        except protocol.exceptions() as e:
                             # h2 has a dedicated exception for IncompleteRead (InvalidBodyLengthError)
                             # we convert the exception to our "IncompleteRead" instead.
                             if hasattr(e, "expected_length") and hasattr(
@@ -1032,7 +1032,7 @@ class AsyncHfaceBackend(AsyncBaseBackend):
 
                         try:
                             protocol.bytes_received(data_in)
-                        except _proto_exc as e:
+                        except protocol.exceptions() as e:
                             # h2 has a dedicated exception for IncompleteRead (InvalidBodyLengthError)
                             # we convert the exception to our "IncompleteRead" instead.
                             if hasattr(e, "expected_length") and hasattr(
@@ -1162,7 +1162,8 @@ class AsyncHfaceBackend(AsyncBaseBackend):
                                 data_in_len += data_in_len_from(event)
                             except AttributeError:
                                 pass
-                    else:
+                    # The protocol already recorded the handshake or graceful shutdown.
+                    elif not isinstance(event, (HandshakeCompleted, GoawayReceived)):
                         reshelve_events.append(event)
 
                 # Finish inspecting queued events before accepting the handshake.
@@ -1652,9 +1653,6 @@ class AsyncHfaceBackend(AsyncBaseBackend):
         if self.sock is None or self._protocol is None or not self._promises:
             raise ResponseNotReady()  # Defensive: Comply with http.client, actually tested but not reported?
 
-        headers = HTTPHeaderDict()
-        status: int | None = None
-
         if not self.is_multiplexed:
             stream_id = self._stream_id
         else:
@@ -1680,13 +1678,7 @@ class AsyncHfaceBackend(AsyncBaseBackend):
         # ...in the sense that we spoke with the remote peer.
         self._last_used_at = time.monotonic()
 
-        for raw_header, raw_value in head_event.headers:
-            # special headers that represent (usually) the HTTP response status, version and reason.
-            if status is None and raw_header[0] == 0x3A:
-                if raw_header == b":status":
-                    status = int(raw_value)
-            else:
-                headers.add(raw_header.decode("ascii"), raw_value.decode("iso-8859-1"))
+        headers, status = HTTPHeaderDict._from_response_headers(head_event.headers)
 
         # 101 = Switching Protocol! It's our final HTTP response, but the stream remains open!
         is_early_response = (
