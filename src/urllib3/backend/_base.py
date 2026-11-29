@@ -409,7 +409,9 @@ class LowLevelResponse:
 
         data = (
             self.__buffer_excess.get(
-                __size if __size is not None and __size > 0 else buf_capacity
+                __size
+                if __size is not None and 0 < __size < buf_capacity
+                else buf_capacity
             )
             if buf_capacity
             else b""
