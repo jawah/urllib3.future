@@ -97,6 +97,7 @@ def http2_peer(request: pytest.FixtureRequest) -> Iterator[HTTP2Peer]:
                             )
                             uploads: dict[int, bytearray] = {}
                             tunnels: set[int] = set()
+                            first_download: int | None = None
                             if mode in (
                                 "upload-eof",
                                 "raw-eof",
@@ -169,6 +170,28 @@ def http2_peer(request: pytest.FixtureRequest) -> Iterator[HTTP2Peer]:
                                             if mode == "body-eof-partial":
                                                 peer.send_data(event.stream_id, b"ab")
                                             close = True
+                                        elif mode == "empty-data":
+                                            peer.send_headers(
+                                                event.stream_id,
+                                                [
+                                                    (b":status", b"200"),
+                                                    (b"content-length", b"2"),
+                                                ],
+                                            )
+                                            if first_download is None:
+                                                first_download = event.stream_id
+                                                peer.send_data(first_download, b"a")
+                                            else:
+                                                peer.send_data(
+                                                    first_download,
+                                                    b"",
+                                                    end_stream=False,
+                                                )
+                                                peer.send_data(
+                                                    event.stream_id,
+                                                    b"ok",
+                                                    end_stream=True,
+                                                )
                                         elif mode == "trailers":
                                             peer.send_headers(
                                                 event.stream_id, [(b":status", b"200")]

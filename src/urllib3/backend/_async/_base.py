@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import typing
+from contextlib import asynccontextmanager
 
+from ...exceptions import IncompleteRead
 from ..._collections import HTTPHeaderDict
 from ...contrib.ssa import AsyncSocket, SSLAsyncSocket
 from .._base import BaseBackend, ResponsePromise
@@ -183,6 +185,7 @@ class AsyncLowLevelResponse:
         self._method = method
 
         self.__internal_read_st = body
+        self._stream_refill = body
 
         has_body = self.__internal_read_st is not None
 
@@ -254,6 +257,28 @@ class AsyncLowLevelResponse:
 
     async def read(self, __size: int | None = None) -> bytes:
         return await self._read(__size, read1=False)
+
+    @asynccontextmanager
+    async def _buffer_stream_block(self, size: int) -> typing.AsyncIterator[None]:
+        """Make one block available to read1, including a valid prefix on truncation."""
+        buffer = self.__buffer_excess
+        try:
+            while not self._eot and len(buffer) < size:
+                receive = self._stream_refill if buffer else self.__internal_read_st
+                if receive is None:
+                    break
+                chunks, self._eot, self.trailers = await receive(
+                    size - len(buffer), self._stream_id
+                )
+                buffer.put_many(chunks)
+                if not chunks:
+                    break
+        except IncompleteRead:
+            if buffer:
+                yield
+            raise
+        else:
+            yield
 
     async def read1(self, __size: int | None = None) -> bytes:
         return await self._read(__size, read1=True)
@@ -337,6 +362,7 @@ class AsyncLowLevelResponse:
         self._stream_abort = None
         self.__buffer_excess = BytesQueueBuffer()
         self.__internal_read_st = None
+        self._stream_refill = None
         self.closed = True
         self._dsa = None
 

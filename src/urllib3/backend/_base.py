@@ -4,6 +4,7 @@ import enum
 import socket
 import time
 import typing
+from contextlib import contextmanager
 from binascii import b2a_base64
 from datetime import datetime, timedelta
 from os import urandom
@@ -13,6 +14,7 @@ if typing.TYPE_CHECKING:
     from .._typing import _TYPE_SOCKET_OPTIONS
     from ._async import AsyncLowLevelResponse
 
+from ..exceptions import IncompleteRead
 from .._collections import HTTPHeaderDict
 from .._constant import (
     DEFAULT_BLOCKSIZE,
@@ -279,6 +281,7 @@ class LowLevelResponse:
         self._method = method
 
         self.__internal_read_st = body
+        self._stream_refill = body
 
         has_body = self.__internal_read_st is not None or dsa is not None
 
@@ -369,6 +372,28 @@ class LowLevelResponse:
     def read(self, __size: int | None = None) -> bytes:
         return self._read(__size, read1=False)
 
+    @contextmanager
+    def _buffer_stream_block(self, size: int) -> typing.Iterator[None]:
+        """Make one block available to read1, including a valid prefix on truncation."""
+        buffer = self.__buffer_excess
+        try:
+            while not self._eot and len(buffer) < size:
+                receive = self._stream_refill if buffer else self.__internal_read_st
+                if receive is None:
+                    break
+                chunks, self._eot, self.trailers = receive(
+                    size - len(buffer), self._stream_id
+                )
+                buffer.put_many(chunks)
+                if not chunks:
+                    break
+        except IncompleteRead:
+            if buffer:
+                yield
+            raise
+        else:
+            yield
+
     def read1(self, __size: int | None = None) -> bytes:
         return self._read(__size, read1=True)
 
@@ -452,6 +477,7 @@ class LowLevelResponse:
         self._stream_abort = None
         self.__buffer_excess = BytesQueueBuffer()
         self.__internal_read_st = None
+        self._stream_refill = None
         self.closed = True
         self._sock = None
         self._dsa = None

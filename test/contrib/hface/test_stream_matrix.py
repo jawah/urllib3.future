@@ -33,7 +33,10 @@ def test_global_event_count_tracks_consumption() -> None:
     sm = StreamMatrix()
     assert sm.count(stream_id=-1) == 0
     sm.append(HandshakeCompleted("h2"))
+    assert sm.has()
+    assert not sm.has(ignore_connection_events=True)
     sm.append(HeadersReceived(1, (), True))
+    assert sm.has(ignore_connection_events=True)
     sm.append(ConnectionTerminated())
     assert sm.count(stream_id=-1) == 2
     assert sm.count(stream_id=1) == 1
@@ -41,6 +44,8 @@ def test_global_event_count_tracks_consumption() -> None:
     assert sm.count(stream_id=-1) == 1
     assert isinstance(sm.popleft(stream_id=1), HeadersReceived)
     assert sm.count(stream_id=-1) == 1
+    assert sm.has()
+    assert not sm.has(ignore_connection_events=True)
     assert isinstance(sm.popleft(), ConnectionTerminated)
     assert sm.count(stream_id=-1) == 0
     assert not sm

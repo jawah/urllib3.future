@@ -1291,6 +1291,88 @@ class TestAsyncResponse:
         gen = resp.stream(10000)
         assert await gen.__anext__() == b"data: hello\n\n"
 
+    @pytest.mark.parametrize("http_version", [11, 20, 30])
+    @pytest.mark.parametrize("compressed", [False, True])
+    async def test_fixed_length_stream_fills_blocks_and_yields_tail_before_eof(
+        self, http_version: int, compressed: bool
+    ) -> None:
+        body = b"x" * 1025 if compressed else b"abcdef"
+        amt = 256 if compressed else 4
+        chunks = (
+            [gzip.compress(body[:amt]), gzip.compress(body[amt:])]
+            if compressed
+            else [b"a", b"bc", b"de", b"f"]
+        )
+        first_yielded = False
+        frames = iter([*chunks, b""])
+        allow_eof = False
+
+        async def receive(
+            amt: int | None, stream_id: int | None
+        ) -> tuple[list[bytes], bool, HTTPHeaderDict | None]:
+            data = next(frames)
+            if compressed and data == chunks[1]:
+                assert first_yielded, (
+                    "Waited for more wire bytes before decoding a full block"
+                )
+            if not data:
+                assert allow_eof, "Waited for EOF before yielding the final body bytes"
+            return [data], not data, None
+
+        headers = HTTPHeaderDict({"content-length": str(sum(map(len, chunks)))})
+        if compressed:
+            headers["content-encoding"] = "gzip"
+        raw = AsyncLowLevelResponse("GET", 200, http_version, "OK", headers, receive)
+        response = AsyncHTTPResponse(
+            raw, headers=headers, original_response=raw, preload_content=False
+        )
+        stream = response.stream(amt)
+        received = await stream.__anext__()
+        assert received == body[:amt]
+        first_yielded = True
+        while len(received) < len(body):
+            received += await stream.__anext__()
+        assert received == body
+        allow_eof = True
+        assert [block async for block in stream] == []
+
+    async def test_oversized_read_consumes_separate_end_of_message(self) -> None:
+        frames = iter([([b"ab"], False, None), ([], True, None)])
+
+        async def receive(
+            size: int | None, stream_id: int | None
+        ) -> tuple[list[bytes], bool, HTTPHeaderDict | None]:
+            return next(frames)
+
+        headers = HTTPHeaderDict({"content-length": "2"})
+        raw = AsyncLowLevelResponse("GET", 200, 11, "OK", headers, receive)
+        response = AsyncHTTPResponse(
+            raw, headers=headers, original_response=raw, preload_content=False
+        )
+        assert await response.read(8) == b"ab"
+        assert response.closed
+
+    async def test_fixed_length_stream_uses_overridden_read1(self) -> None:
+        class CustomResponse(AsyncHTTPResponse):
+            async def read1(  # type: ignore[override]
+                self, amt: int | None = None, decode_content: bool | None = None
+            ) -> bytes:
+                return (await super().read1(amt, decode_content)).upper()
+
+        frames = iter([([b"a"], False, None), ([b"b"], True, None)])
+
+        async def receive(
+            size: int | None, stream_id: int | None
+        ) -> tuple[list[bytes], bool, HTTPHeaderDict | None]:
+            return next(frames)
+
+        headers = HTTPHeaderDict({"content-length": "2"})
+        raw = AsyncLowLevelResponse("GET", 200, 11, "OK", headers, receive)
+        response = CustomResponse(
+            raw, headers=headers, original_response=raw, preload_content=False
+        )
+        assert [block async for block in response.stream(2)] == [b"A", b"B"]
+
     async def test_get_case_insensitive_headers(self) -> None:
         headers = {"host": "example.com"}
         r = AsyncHTTPResponse(headers=headers)

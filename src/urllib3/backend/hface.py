@@ -5,7 +5,7 @@ import sys
 import time
 import typing
 from datetime import datetime, timezone
-from functools import lru_cache
+from functools import lru_cache, partial
 
 from ..contrib.anytls import ssl, Certificate
 
@@ -982,6 +982,7 @@ class HfaceBackend(BaseBackend):
         respect_end_stream_signal: bool = True,
         maximal_data_in_read: int | None = None,
         data_in_len_from: typing.Callable[[Event], int] | None = None,
+        yield_to_other: bool = False,
         stream_id: int | None = None,
     ) -> list[Event]:
         """This method simplify socket exchange in/out based on what the protocol state machine orders.
@@ -1048,19 +1049,35 @@ class HfaceBackend(BaseBackend):
         while True:
             reach_socket: bool = False
             if not protocol.has_pending_event(stream_id=stream_id):
+                if (
+                    yield_to_other
+                    and protocol.has_pending_event(ignore_connection_events=True)
+                    # Empty DATA frames can precede the wait. Keep trailers until FIN.
+                    and not any(isinstance(e, HeadersReceived) for e in events)
+                ):
+                    if reshelve_events:
+                        protocol.reshelve(*reshelve_events)
+                    return []
                 if not receive_first:
                     send_pending()
 
                 next_timer = protocol.next_timer() if _has_next_timer else None  # type: ignore[union-attr]
-                sub = SubTimeout(sock, next_timer, send_pending)
+                sub = (
+                    SubTimeout(sock, next_timer, send_pending)
+                    if next_timer is not None or is_quic
+                    else None
+                )
                 try:
-                    with sub:
-                        if is_quic:
-                            data_in = sync_recv_dgram(
-                                sock, blocksize, gro=gro_enabled, burst=True
-                            )
-                        else:
-                            data_in = sock.recv(blocksize)
+                    if sub is None:
+                        data_in = sock.recv(blocksize)
+                    else:
+                        with sub:
+                            if is_quic:
+                                data_in = sync_recv_dgram(
+                                    sock, blocksize, gro=gro_enabled, burst=True
+                                )
+                            else:
+                                data_in = sock.recv(blocksize)
                 except (
                     ConnectionAbortedError,
                     ConnectionResetError,
@@ -1089,7 +1106,7 @@ class HfaceBackend(BaseBackend):
                         raise ConnectionResetError() from e
                     raise
 
-                if sub.timer_fired:
+                if sub is not None and sub.timer_fired:
                     continue
 
                 reach_socket = True
@@ -1680,6 +1697,8 @@ class HfaceBackend(BaseBackend):
         __stream_id: int | None,
         __respect_end_signal: bool = True,
         __dummy_operation: bool = False,
+        *,
+        yield_to_other: bool = False,
     ) -> tuple[list[bytes], bool, HTTPHeaderDict | None]:
         """Allows us to defer the body loading after constructing the response object.
 
@@ -1711,6 +1730,7 @@ class HfaceBackend(BaseBackend):
             receive_first=True,
             event_type_collectable=(DataReceived, HeadersReceived),
             maximal_data_in_read=__amt,
+            yield_to_other=yield_to_other,
             # Unbounded reads have no byte target to track.
             data_in_len_from=(
                 (lambda x: len(x.data)) if __amt is not None else None  # type: ignore[attr-defined]
@@ -1897,6 +1917,8 @@ class HfaceBackend(BaseBackend):
             dsa=dsa,
             stream_abort=self.__abort_st if not eot else None,
         )
+        if not eot and dsa is None and self._protocol.multiplexed:
+            self._response._stream_refill = partial(self.__read_st, yield_to_other=True)
         promise.response = self._response
         self._response.from_promise = promise
 

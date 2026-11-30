@@ -257,8 +257,11 @@ class HTTP2ProtocolHyperImpl(HTTP2Protocol):
         *,
         stream_id: int | None = None,
         excl_event: tuple[type[Event], ...] | None = None,
+        ignore_connection_events: bool = False,
     ) -> bool:
-        return self._events.has(stream_id=stream_id, excl_event=excl_event)
+        return self._events.has(
+            stream_id, excl_event, ignore_connection_events=ignore_connection_events
+        )
 
     def _map_events(self, h2_events: list[jh2.events.Event]) -> Iterator[Event]:
         conn = self._connection

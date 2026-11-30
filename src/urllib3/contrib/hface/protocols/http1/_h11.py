@@ -275,6 +275,8 @@ class HTTP1ProtocolHyperImpl(HTTP1Protocol):
             self._h11_data_received(data)
 
     def bytes_to_send(self) -> bytes:
+        if not self._data_buffer and self._connection.their_state is h11.SEND_BODY:
+            return b""
         data = b"".join(self._data_buffer)
         self._data_buffer.clear()
         self._maybe_start_next_cycle()
@@ -288,8 +290,11 @@ class HTTP1ProtocolHyperImpl(HTTP1Protocol):
         *,
         stream_id: int | None = None,
         excl_event: tuple[type[Event], ...] | None = None,
+        ignore_connection_events: bool = False,
     ) -> bool:
-        return self._events.has(stream_id=stream_id, excl_event=excl_event)
+        return self._events.has(
+            stream_id, excl_event, ignore_connection_events=ignore_connection_events
+        )
 
     def _h11_submit(self, h11_event: h11.Event) -> None:
         chunks = self._connection.send_with_data_passthrough(h11_event)

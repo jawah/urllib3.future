@@ -3840,6 +3840,28 @@ class TestStream(SocketDummyServerTestCase):
 
 
 class TestBadContentLength(SocketDummyServerTestCase):
+    @pytest.mark.parametrize("length, amt", [(14, 8), (14, 100), (16, 8), (22, 16)])
+    def test_stream_yields_short_tail_before_incomplete_read(
+        self, length: int, amt: int
+    ) -> None:
+        body = b"0123456789"
+        self.start_response_handler(
+            f"HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n".encode() + body
+        )
+        with HTTPConnectionPool(self.host, self.port, timeout=5) as pool:
+            response = pool.request("GET", "/", preload_content=False)
+            stream = response.stream(amt)
+            for start in range(0, len(body), amt):
+                assert next(stream) == body[start : start + amt]
+            assert response.tell() == len(body)
+            assert response.length_remaining == length - len(body)
+            with pytest.raises(IncompleteRead) as error:
+                next(stream)
+            assert (error.value.partial, error.value.expected) == (
+                len(body),
+                length - len(body),
+            )
+
     def test_enforce_content_length_get(self) -> None:
         done_event = Event()
 
