@@ -328,7 +328,7 @@ class ImportBlocker(MetaPathFinder):
 
     def find_module(
         self, fullname: str, path: typing.Sequence[bytes | str] | None = None
-    ) -> Loader | None:
+    ) -> ImportBlockerLoader | None:
         if fullname in self.namestoblock:
             return ImportBlockerLoader(fullname)
         return None
