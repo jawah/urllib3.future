@@ -207,7 +207,10 @@ class HTTPProtocol(metaclass=ABCMeta):
 
     @abstractmethod
     def submit_data(
-        self, stream_id: int, data: bytes, end_stream: bool = False
+        self,
+        stream_id: int,
+        data: bytes | bytearray | memoryview,
+        end_stream: bool = False,
     ) -> None:
         """
         Submit a frame with HTTP data.

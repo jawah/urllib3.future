@@ -34,30 +34,18 @@ def server_client_ssl_contexts() -> tuple[ssl.SSLContext, ssl.SSLContext]:
     return server_context, client_context
 
 
-@typing.overload
-def sample_request(binary: Literal[True] = ...) -> bytes: ...
-
-
-@typing.overload
-def sample_request(binary: Literal[False]) -> str: ...
-
-
-def sample_request(binary: bool = True) -> bytes | str:
-    request = (
+def sample_request() -> bytes:
+    return (
         b"GET http://www.testing.com/ HTTP/1.1\r\n"
         b"Host: www.testing.com\r\n"
         b"User-Agent: awesome-test\r\n"
         b"\r\n"
     )
-    return request if binary else request.decode("utf-8")
 
 
-def validate_request(
-    provided_request: bytearray, binary: Literal[False, True] = True
-) -> None:
+def validate_request(provided_request: bytearray) -> None:
     assert provided_request is not None
-    expected_request = sample_request(binary)
-    assert provided_request == expected_request
+    assert provided_request == sample_request()
 
 
 @typing.overload

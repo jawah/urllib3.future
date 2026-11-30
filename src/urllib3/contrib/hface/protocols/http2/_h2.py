@@ -231,8 +231,14 @@ class HTTP2ProtocolHyperImpl(HTTP2Protocol):
         self._open_streams.add(stream_id)
 
     def submit_data(
-        self, stream_id: int, data: bytes, end_stream: bool = False
+        self,
+        stream_id: int,
+        data: bytes | bytearray | memoryview,
+        end_stream: bool = False,
     ) -> None:
+        if isinstance(data, memoryview):
+            # jh2 charges len(data) against the flow-control window.
+            data = data.cast("B") if data.c_contiguous else data.tobytes()
         self._connection.send_data(stream_id, data, end_stream)
 
     def submit_stream_reset(self, stream_id: int, error_code: int = 8) -> None:

@@ -2175,7 +2175,7 @@ class TestProxyManager(SocketDummyServerTestCase):
 
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(DEFAULT_CERTS["certfile"], DEFAULT_CERTS["keyfile"])
-        received: list[bytes] = []
+        received: list[bytearray] = []
 
         def handler(listener: socket.socket) -> None:
             with listener.accept()[0] as raw:
@@ -2227,7 +2227,7 @@ class TestProxyManager(SocketDummyServerTestCase):
 
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(DEFAULT_CERTS["certfile"], DEFAULT_CERTS["keyfile"])
-        received: list[bytes] = []
+        received: list[bytearray] = []
         errors: list[BaseException] = []
 
         def handler(listener: socket.socket) -> None:

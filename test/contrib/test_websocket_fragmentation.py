@@ -4,6 +4,7 @@ import pytest
 
 pytest.importorskip("wsproto")
 from wsproto.events import (  # noqa: E402
+    BytesMessage,
     TextMessage,
 )
 
@@ -49,6 +50,16 @@ class TestWebSocketFragmentation:
         _wire_sync_ext(ext, frames)
 
         assert ext.next_payload() == message
+
+    def test_unfragmented_bytearray(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        ext = WebSocketExtensionFromHTTP()
+        _wire_sync_ext(ext, [])
+        event = BytesMessage(bytearray(b"binary"))
+        monkeypatch.setattr(ext._protocol, "events", lambda: iter([event]))
+
+        payload = ext.next_payload()
+        assert isinstance(payload, bytes)
+        assert payload == b"binary"
 
     def test_sequential_fragmented_messages(self) -> None:
         """Two fragmented messages read via sequential next_payload() calls."""
