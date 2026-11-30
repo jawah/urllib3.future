@@ -206,6 +206,8 @@ packages = [
 [tool.hatch.build.hooks.custom]
 
 [tool.pytest.ini_options]
+# pytest-asyncio 0.21 on Python 3.7 ignores this override under --strict-config.
+addopts = ["-o", "asyncio_default_fixture_loop_scope=function"]
 xfail_strict = true
 python_classes = ["Test", "*TestCase"]
 norecursedirs = ["within_wasi"]
