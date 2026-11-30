@@ -1049,7 +1049,7 @@ def test_http3_batch_engine_error_is_translated(
 ) -> None:
     from qh3 import QuicConnectionError
 
-    from urllib3.backend import hface
+    from urllib3.contrib.ssa import _gro
     from urllib3.exceptions import ProtocolError
 
     pool = pool_for(http3_peer)
@@ -1061,7 +1061,7 @@ def test_http3_batch_engine_error_is_translated(
         assert sock is not None and protocol is not None
         target: Any
         if conn._dgram_gro_enabled:
-            target, name = hface, "sync_recv_gro"
+            target, name = _gro, "sync_recv_gro"
         else:
             target, name = type(sock), "recv"
         receive = getattr(target, name)
@@ -1743,7 +1743,7 @@ def test_flow_control_accepts_batched_quic_input(
     packet_loss: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from urllib3.backend import hface
+    from urllib3.contrib.ssa import _gro
     from urllib3.util.sub_timeout import AsyncSubTimeout, SubTimeout
 
     pool = HTTPSConnectionPool(
@@ -1824,7 +1824,7 @@ def test_flow_control_accepts_batched_quic_input(
 
         target: typing.Any
         if conn._dgram_gro_enabled:
-            target, name = hface, "sync_recv_gro"
+            target, name = _gro, "sync_recv_gro"
         else:
             target, name = type(sock), "recv"
         receive = getattr(target, name)
@@ -1882,7 +1882,7 @@ def test_quic_peek_collects_a_second_received_batch(
     quic_echo_server: tuple[int, str, typing.Callable[..., None]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from urllib3.backend import hface
+    from urllib3.contrib.ssa import _gro
 
     with HTTPSConnectionPool(
         "localhost",
@@ -1901,7 +1901,7 @@ def test_quic_peek_collects_a_second_received_batch(
             pytest.skip("Kernel does not expose UDP GRO")
         sock = conn.sock
         assert sock is not None
-        receive = getattr(hface, "sync_recv_gro")
+        receive = getattr(_gro, "sync_recv_gro")
         batches = 0
 
         def next_batch(current: socket.socket, size: int) -> bytes | list[bytes]:
@@ -1919,7 +1919,7 @@ def test_quic_peek_collects_a_second_received_batch(
         quic_echo_server[2]()
         assert wait_for_read(sock, timeout=5)
         with monkeypatch.context() as transport:
-            transport.setattr(hface, "sync_recv_gro", next_batch)
+            transport.setattr(_gro, "sync_recv_gro", next_batch)
             assert conn.peek_and_react(expect_frame=True)
         assert batches >= 2
         assert pool.request("GET", "/next").data == b"ok"

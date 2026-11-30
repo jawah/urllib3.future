@@ -1452,6 +1452,30 @@ class TestInvalidHTTPResponse(SocketDummyServerTestCase):
 class TestPartialBodyClose(SocketDummyServerTestCase):
     """Async mirror covering the partial-body close path."""
 
+    @pytest.mark.parametrize(
+        "length, amt", [(14, 8), (14, 100), (16, 8), (22, 16), (20, 10)]
+    )
+    async def test_stream_yields_short_tail_before_incomplete_read(
+        self, length: int, amt: int
+    ) -> None:
+        body = b"0123456789"
+        self.start_response_handler(
+            f"HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n".encode() + body
+        )
+        async with AsyncHTTPConnectionPool(self.host, self.port, timeout=5) as pool:
+            response = await pool.request("GET", "/", preload_content=False)
+            stream = response.stream(amt)
+            for start in range(0, len(body), amt):
+                assert await stream.__anext__() == body[start : start + amt]
+            assert response.tell() == len(body)
+            assert response.length_remaining == length - len(body)
+            with pytest.raises(IncompleteRead) as error:
+                await stream.__anext__()
+            assert (error.value.partial, error.value.expected) == (
+                len(body),
+                length - len(body),
+            )
+
     async def test_server_closes_after_partial_body(self) -> None:
         def socket_handler(listener: socket.socket) -> None:
             sock = listener.accept()[0]
@@ -1706,7 +1730,7 @@ class TestProxyManager(SocketDummyServerTestCase):
 
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(DEFAULT_CERTS["certfile"], DEFAULT_CERTS["keyfile"])
-        received: list[bytes] = []
+        received: list[bytearray] = []
 
         def handler(listener: socket.socket) -> None:
             with listener.accept()[0] as raw:
@@ -1791,7 +1815,7 @@ class TestProxyManager(SocketDummyServerTestCase):
 
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(DEFAULT_CERTS["certfile"], DEFAULT_CERTS["keyfile"])
-        received: list[bytes] = []
+        received: list[bytearray] = []
         errors: list[BaseException] = []
 
         def handler(listener: socket.socket) -> None:

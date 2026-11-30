@@ -1,3 +1,19 @@
+2.25.908 (2026-11-30)
+=====================
+
+- Fixed a bug that could cause synchronous HTTP/3 and DNS-over-QUIC requests to fail
+  with a "Message too long" ``OSError`` on a UDP read when an earlier outgoing datagram
+  exceeded the path MTU.
+- Reduced per-request overhead on reused connections via micro-optimisations.
+- Fixed sync and async WebSocket reads using wsproto returning a ``bytearray``
+  for some single-frame binary messages. Binary messages now consistently
+  return ``bytes``.
+- Improved throughput for large downloads over HTTP/1.1, HTTP/2, and HTTP/3 in
+  both sync and async clients. When a response has a known ``Content-Length``
+  and its body is read without content decoding, ``stream(amt)`` can now
+  collect a full block before yielding. On multiplexed connections it can
+  still yield early when another stream is ready.
+
 2.25.907 (2026-11-19)
 =====================
 

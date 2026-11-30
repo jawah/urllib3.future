@@ -809,7 +809,7 @@ class TestPoolManager(HTTPDummyServerTestCase):
     def test_top_level_request_without_keyword_args(self) -> None:
         body = ""
         with pytest.raises(TypeError):
-            request("GET", f"{self.base_url}/", body)  # type: ignore[misc]
+            request("GET", f"{self.base_url}/", body)  # type: ignore[call-arg]
 
     def test_top_level_request_with_body(self) -> None:
         r = request("POST", f"{self.base_url}/echo", body=b"test")

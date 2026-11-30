@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import socket
+import sys
 import typing
 from types import SimpleNamespace
 from unittest import mock
@@ -18,6 +19,8 @@ from urllib3.connection import (  # type: ignore[attr-defined]
     _wrap_proxy_error,
 )
 from urllib3.contrib.hface import HTTP1Protocol, HTTP2Protocol, HTTPProtocolFactory
+from urllib3.contrib.hface.protocols.http1._h11 import HTTP1ProtocolHyperImpl
+from urllib3.contrib.hface.protocols.http2._h2 import HTTP2ProtocolHyperImpl
 from urllib3.exceptions import HTTPError, ProxyError, ResponseNotReady, SSLError
 from urllib3.util import ssl_
 from urllib3.util.ssl_match_hostname import (
@@ -44,10 +47,94 @@ def test_protocol_factory_missing_implementation() -> None:
     assert isinstance(exc.value.__cause__, ImportError)
 
 
+@pytest.mark.skipif(
+    sys.implementation.name == "pypy", reason="Known PyPy memoryview limitations"
+)
+@pytest.mark.parametrize("http2", [False, True], ids=["http1", "http2"])
+@pytest.mark.parametrize("strided", [False, True], ids=["typed", "strided"])
+def test_submit_view_counts_wire_bytes(http2: bool, strided: bool) -> None:
+    data = memoryview(b"a0b0c0d0")[::2] if strided else memoryview(b"abcd").cast("H")
+    expected = data.tobytes()
+    protocol = HTTP2ProtocolHyperImpl() if http2 else HTTP1ProtocolHyperImpl()
+    stream_id = protocol.get_available_stream_id()
+    protocol.submit_headers(
+        stream_id,
+        [
+            (b":method", b"POST"),
+            (b":scheme", b"https"),
+            (b":authority", b"localhost"),
+            (b":path", b"/"),
+            (b"content-length", str(len(expected)).encode()),
+        ],
+    )
+    protocol.bytes_to_send()
+    if isinstance(protocol, HTTP2ProtocolHyperImpl):
+        window = protocol._connection.local_flow_control_window(stream_id)
+    protocol.submit_data(stream_id, data, end_stream=True)
+    wire = protocol.bytes_to_send()
+    if isinstance(protocol, HTTP2ProtocolHyperImpl):
+        assert window - protocol._connection.local_flow_control_window(
+            stream_id
+        ) == len(expected)
+        assert wire[:9] == len(expected).to_bytes(
+            3, "big"
+        ) + b"\x00\x01" + stream_id.to_bytes(4, "big")
+        wire = wire[9:]
+    assert wire == expected
+
+
+@pytest.mark.skipif(
+    sys.implementation.name == "pypy", reason="Known PyPy memoryview limitations"
+)
+@pytest.mark.parametrize("legacy", [False, True], ids=["strided", "legacy"])
+def test_http3_submit_view(legacy: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("qh3")
+    from urllib3.contrib.hface._configuration import QuicTLSConfig
+    from urllib3.contrib.hface.protocols.http3 import _qh3
+
+    if legacy:
+        monkeypatch.setattr(_qh3, "_QH3_REQUIRES_BYTES", True)
+    protocol = _qh3.HTTP3ProtocolAioQuicImpl(
+        server_name="localhost",
+        remote_address=("127.0.0.1", 443),
+        tls_config=QuicTLSConfig(insecure=True),
+    )
+    protocol.bytes_to_send()
+    stream_id = protocol.get_available_stream_id()
+    protocol.submit_headers(
+        stream_id,
+        [
+            (b":method", b"POST"),
+            (b":scheme", b"https"),
+            (b":authority", b"localhost"),
+            (b":path", b"/"),
+        ],
+    )
+    assert protocol._http is not None
+    send_data = mock.Mock(wraps=protocol._http.send_data)
+    monkeypatch.setattr(protocol._http, "send_data", send_data)
+    data = memoryview(b"abcd") if legacy else memoryview(b"a0b0c0d0")[::2]
+    protocol.submit_data(stream_id, data, end_stream=True)
+    send_data.assert_called_once_with(stream_id, b"abcd", True)
+    if legacy:
+        assert isinstance(send_data.call_args[0][1], bytes)
+
+
 class TestConnection:
     """
     Tests in this suite should not make any network requests or connections.
     """
+
+    def test_putheader_preserves_multiple_values(self) -> None:
+        conn = HTTPConnection("localhost")
+        conn.sock = mock.MagicMock()
+        conn._protocol = HTTP1ProtocolHyperImpl()
+        conn._svn = HttpVersion.h11
+        conn.putrequest("GET", "/")
+        conn.putheader("x-item", "first", "second")
+        conn.endheaders()
+        wire = conn.sock.sendall.call_args[0][0]
+        assert b"x-item: first\r\nx-item: second\r\n" in wire.lower()
 
     def test_new_conn_receives_ech_config(self) -> None:
         ech_config = b"ech-config"

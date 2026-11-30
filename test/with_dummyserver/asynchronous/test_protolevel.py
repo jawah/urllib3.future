@@ -1235,6 +1235,79 @@ async def test_http3_close_raw_stream_preserves_connection(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("http2_peer", ["empty-data"], indirect=True)
+async def test_empty_data_does_not_block_a_ready_stream(http2_peer: HTTP2Peer) -> None:
+    async with AsyncHTTPSConnectionPool(
+        "localhost",
+        http2_peer.port,
+        ca_certs=DEFAULT_CA,
+        timeout=2,
+        retries=False,
+        maxsize=1,
+        background_watch_delay=None,
+        disabled_svn={HttpVersion.h11, HttpVersion.h3},
+    ) as pool:
+        first = await pool.request("GET", "/first", preload_content=False)
+        second = await pool.request("GET", "/second", preload_content=False)
+        assert pool.num_connections == 1
+        assert await first.stream(2).__anext__() == b"a"
+        assert await second.read() == b"ok"
+        await first.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False], ids=["stream", "read"])
+async def test_http3_other_response_ready_during_refill(
+    http3_peer: HTTP3Peer, monkeypatch: pytest.MonkeyPatch, streaming: bool
+) -> None:
+    async with pool_for(http3_peer) as pool:
+        first = await pool.request("GET", "/partial-response", preload_content=False)
+        second = await pool.request("GET", "/partial-response", preload_content=False)
+        assert pool.num_connections == 1
+        assert await second.read(2) == b"ab"
+        first_id = first._fp.from_promise.stream_id
+        second_id = second._fp.from_promise.stream_id
+        conn = pooled_connection(pool)
+        recv = conn.sock.recv
+        released_second = released_first = False
+
+        async def recv_interleaved(size: int) -> Any:
+            nonlocal released_second, released_first
+            if not released_second:
+                # The first stream has a prefix. Finish the other stream on this read.
+                released_second = True
+                http3_peer.act(
+                    lambda p: p.http.send_data(second_id, b"XY", end_stream=True)
+                )
+            elif (
+                conn._protocol.has_pending_event(stream_id=second_id)
+                and not released_first
+            ):
+                # An explicit read(4) still needs the first stream's last two bytes.
+                released_first = True
+                http3_peer.act(
+                    lambda p: p.http.send_data(first_id, b"cd", end_stream=True)
+                )
+            return await recv(size)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(conn.sock, "recv", recv_interleaved)
+            if streaming:
+                chunks = first.stream(4)
+                assert await chunks.__anext__() == b"ab"
+                assert released_second and not released_first
+                assert await second.read() == b"XY"
+                http3_peer.act(
+                    lambda p: p.http.send_data(first_id, b"cd", end_stream=True)
+                )
+                assert [chunk async for chunk in chunks] == [b"cd"]
+            else:
+                assert await first.read(4) == b"abcd"
+                assert released_second and released_first
+                assert await second.read() == b"XY"
+
+
+@pytest.mark.asyncio
 async def test_http3_trailers_before_separate_fin(http3_peer: HTTP3Peer) -> None:
     pool = pool_for(http3_peer)
     response = None

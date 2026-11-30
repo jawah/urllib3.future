@@ -995,6 +995,25 @@ async def test_connected_socket_aliases_and_reader_error() -> None:
 
 
 @pytest.mark.asyncio
+async def test_windows_hostname_without_usable_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def getaddrinfo(*args: Any, **kwargs: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(ssa, "platform", SimpleNamespace(system=lambda: "Windows"))
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", getaddrinfo)
+    sock = AsyncSocket()
+    try:
+        with pytest.raises(
+            socket.gaierror, match="unable to resolve hostname example.test"
+        ):
+            await sock.connect(("example.test", 443))
+    finally:
+        sock.close()
+
+
+@pytest.mark.asyncio
 async def test_windows_hostname_normalization_uses_system_resolution(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

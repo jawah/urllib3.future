@@ -139,7 +139,13 @@ RESOLVES_LOCALHOST_FQDN = _can_resolve("localhost.", "localhost")
 def clear_warnings(cls: type[Warning] = HTTPWarning) -> None:
     new_filters = []
     for f in warnings.filters:
-        if issubclass(f[2], cls):
+        category = f[2]
+        if isinstance(category, tuple):
+            remaining = tuple(c for c in category if not issubclass(c, cls))
+            if not remaining:
+                continue
+            f = (f[0], f[1], remaining, f[3], f[4])
+        elif issubclass(category, cls):
             continue
         new_filters.append(f)
     warnings.filters[:] = new_filters  # type: ignore[index]
@@ -322,7 +328,7 @@ class ImportBlocker(MetaPathFinder):
 
     def find_module(
         self, fullname: str, path: typing.Sequence[bytes | str] | None = None
-    ) -> Loader | None:
+    ) -> ImportBlockerLoader | None:
         if fullname in self.namestoblock:
             return ImportBlockerLoader(fullname)
         return None
