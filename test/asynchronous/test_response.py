@@ -1336,6 +1336,32 @@ class TestAsyncResponse:
         allow_eof = True
         assert [block async for block in stream] == []
 
+    @pytest.mark.parametrize("refill_available", [False, True])
+    async def test_stream_yields_prefix_when_refill_unavailable(
+        self, refill_available: bool
+    ) -> None:
+        frames = iter([([b"ab"], False, None), ([b"cd"], True, None)])
+
+        async def receive(
+            size: int | None, stream_id: int | None
+        ) -> tuple[list[bytes], bool, HTTPHeaderDict | None]:
+            return next(frames)
+
+        async def yield_to_other_stream(
+            size: int | None, stream_id: int | None
+        ) -> tuple[list[bytes], bool, HTTPHeaderDict | None]:
+            return [], False, None
+
+        headers = HTTPHeaderDict({"content-length": "4"})
+        raw = AsyncLowLevelResponse("GET", 200, 20, "OK", headers, receive)
+        raw._stream_refill = yield_to_other_stream if refill_available else None
+        response = AsyncHTTPResponse(
+            raw, headers=headers, original_response=raw, preload_content=False
+        )
+        stream = response.stream(4)
+        assert [chunk async for chunk in stream] == [b"ab", b"cd"]
+        assert response.tell() == 4
+
     async def test_oversized_read_consumes_separate_end_of_message(self) -> None:
         frames = iter([([b"ab"], False, None), ([], True, None)])
 

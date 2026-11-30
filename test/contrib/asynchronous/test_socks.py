@@ -206,6 +206,24 @@ def test_invalid_socks_version_is_valueerror() -> None:
 
 
 @pytest.mark.asyncio
+async def test_socks_resolver_without_usable_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    pytest.importorskip("python_socks")
+    from urllib3.contrib._socks_override import Resolver
+
+    async def getaddrinfo(*args: typing.Any, **kwargs: typing.Any) -> list[typing.Any]:
+        return [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", (10, b"raw"))]
+
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "getaddrinfo", getaddrinfo)
+    with pytest.raises(OSError, match="resolve address example.test:443"):
+        await Resolver(loop).resolve("example.test", 443)
+
+
+@pytest.mark.asyncio
 class TestSocks5Proxy(IPV4SocketDummyServerTestCase):
     """
     Test the SOCKS proxy in SOCKS5 mode.

@@ -54,6 +54,26 @@ def test_quic_receive_handles_pending_socket_error(
         assert receiver.gettimeout() == 1
 
 
+def test_quic_receive_size_errors_share_one_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = iter([0.0, 0.25, 1.0])
+    monkeypatch.setattr(_gro, "monotonic", lambda: next(clock))
+    timeouts = []
+
+    def receive(sock: socket.socket, size: int) -> bytes:
+        timeouts.append(sock.gettimeout())
+        raise OSError(errno.EMSGSIZE, "pending UDP error")
+
+    monkeypatch.setattr(socket.socket, "recv", receive)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(1)
+        with pytest.raises(socket.timeout):
+            _gro.sync_recv_dgram(sock, 1500, gro=False)
+        assert timeouts == [1.0, 0.75]
+        assert sock.gettimeout() == 1.0
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Winsock UDP truncation")
 def test_quic_receive_skips_truncated_windows_datagram() -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver, socket.socket(

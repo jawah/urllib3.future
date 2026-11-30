@@ -3840,7 +3840,9 @@ class TestStream(SocketDummyServerTestCase):
 
 
 class TestBadContentLength(SocketDummyServerTestCase):
-    @pytest.mark.parametrize("length, amt", [(14, 8), (14, 100), (16, 8), (22, 16)])
+    @pytest.mark.parametrize(
+        "length, amt", [(14, 8), (14, 100), (16, 8), (22, 16), (20, 10)]
+    )
     def test_stream_yields_short_tail_before_incomplete_read(
         self, length: int, amt: int
     ) -> None:

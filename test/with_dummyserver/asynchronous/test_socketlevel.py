@@ -1452,7 +1452,9 @@ class TestInvalidHTTPResponse(SocketDummyServerTestCase):
 class TestPartialBodyClose(SocketDummyServerTestCase):
     """Async mirror covering the partial-body close path."""
 
-    @pytest.mark.parametrize("length, amt", [(14, 8), (14, 100), (16, 8), (22, 16)])
+    @pytest.mark.parametrize(
+        "length, amt", [(14, 8), (14, 100), (16, 8), (22, 16), (20, 10)]
+    )
     async def test_stream_yields_short_tail_before_incomplete_read(
         self, length: int, amt: int
     ) -> None:

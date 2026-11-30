@@ -309,6 +309,17 @@ class TestHTTPHeaderDict:
         assert d is not h
         assert d == h
 
+    def test_get_combines_values_and_honors_subclass_lookup(
+        self, d: HTTPHeaderDict
+    ) -> None:
+        assert d.get("COOKIE") == "foo, bar"
+
+        class RedactedHeaders(HTTPHeaderDict):
+            def __getitem__(self, key: str) -> str:
+                return "redacted"
+
+        assert RedactedHeaders(d).get("cookie") == "redacted"
+
     def test_getlist(self, d: HTTPHeaderDict) -> None:
         assert d.getlist("cookie") == ["foo", "bar"]
         assert d.getlist("Cookie") == ["foo", "bar"]

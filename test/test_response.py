@@ -1639,6 +1639,44 @@ class TestResponse:
         allow_eof = True
         assert list(stream) == []
 
+    @pytest.mark.parametrize("refill_available", [False, True])
+    def test_stream_yields_prefix_when_refill_unavailable(
+        self, refill_available: bool
+    ) -> None:
+        frames = iter([([b"ab"], False, None), ([b"cd"], True, None)])
+
+        def receive(
+            size: int | None, stream_id: int | None
+        ) -> tuple[list[bytes], bool, HTTPHeaderDict | None]:
+            return next(frames)
+
+        def yield_to_other_stream(
+            size: int | None, stream_id: int | None
+        ) -> tuple[list[bytes], bool, HTTPHeaderDict | None]:
+            return [], False, None
+
+        headers = HTTPHeaderDict({"content-length": "4"})
+        raw = LowLevelResponse("GET", 200, 20, "OK", headers, receive)
+        raw._stream_refill = yield_to_other_stream if refill_available else None
+        response = HTTPResponse(
+            raw, headers=headers, original_response=raw, preload_content=False
+        )
+        stream = response.stream(4)
+        assert list(stream) == [b"ab", b"cd"]
+        assert response.tell() == 4
+
+    def test_large_fixed_length_stream_block_size(self) -> None:
+        from urllib3._constant import CHUNK_AMT_MAX, C_INT_MAX
+
+        length = C_INT_MAX + 1
+        headers = HTTPHeaderDict({"Content-Length": str(length)})
+        raw = LowLevelResponse("GET", 200, 11, "OK", headers, mock.Mock())
+        response = HTTPResponse(
+            raw, headers=headers, original_response=raw, preload_content=False
+        )
+        expected = CHUNK_AMT_MAX if sys.version_info < (3, 10) else length
+        assert response._stream_block_size(raw, length, False) == expected
+
     def test_oversized_read_consumes_separate_end_of_message(self) -> None:
         frames = iter([([b"ab"], False, None), ([], True, None)])
 

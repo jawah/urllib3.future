@@ -14,6 +14,26 @@ from urllib3.backend._async.hface import AsyncHfaceBackend
 
 class TestConnection:
     @pytest.mark.asyncio
+    async def test_putheader_preserves_multiple_values(self) -> None:
+        from urllib3.contrib.hface.protocols.http1._h11 import HTTP1ProtocolHyperImpl
+
+        conn = AsyncHTTPConnection("localhost")
+        conn.sock = mock.MagicMock()
+        conn._protocol = HTTP1ProtocolHyperImpl()
+        conn._svn = HttpVersion.h11
+        sent = []
+
+        async def sendall(data: bytes) -> None:
+            sent.append(data)
+
+        conn.sock.sendall = sendall
+        conn.putrequest("GET", "/")
+        conn.putheader("x-item", "first", "second")
+        await conn.endheaders()
+        wire = b"".join(sent)
+        assert b"x-item: first\r\nx-item: second\r\n" in wire.lower()
+
+    @pytest.mark.asyncio
     async def test_async_new_conn_receives_ech_config(self) -> None:
         ech_config = b"ech-config"
         sock = mock.MagicMock(type=socket.SOCK_STREAM)
