@@ -3,7 +3,6 @@ from __future__ import annotations
 import errno
 import sys
 import socket
-import struct
 import typing
 
 from .._constant import (
