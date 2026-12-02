@@ -193,6 +193,23 @@ def test_error_is_raised_after_the_bytes_that_preceded_it() -> None:
     assert recv_tls(sock, RECORD) == full
 
 
+def test_closed_socket_preserves_data_and_deferred_read_error() -> None:
+    class ClosedDuringRead(ScriptedSocket):
+        def settimeout(self, value: float | None) -> None:
+            if not self.script:
+                raise OSError("socket is closed")
+            super().settimeout(value)
+
+    full = b"r" * RECORD
+    reset = ConnectionResetError("connection reset during read-ahead")
+    sock = typing.cast(ssl.SSLSocket, ClosedDuringRead(5, [full, reset]))
+
+    assert recv_tls(sock, 2 * RECORD) == full
+    with pytest.raises(ConnectionResetError) as caught:
+        recv_tls(sock, RECORD)
+    assert caught.value is reset
+
+
 def test_end_of_stream_met_ahead_is_reported_to_those_who_ask() -> None:
     full = b"r" * RECORD
     observed, sock = scripted(5, full, full, b"", b"")

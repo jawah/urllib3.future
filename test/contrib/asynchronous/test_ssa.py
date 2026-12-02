@@ -16,6 +16,7 @@ import trustme
 
 from urllib3._constant import UDP_LINUX_GRO, UDP_LINUX_SEGMENT
 from urllib3.contrib import ssa
+from urllib3.contrib.bulkio._async import AsyncBufferedReader
 from urllib3.contrib.ssa import AsyncSocket, _gro
 from urllib3.contrib.ssa._gro import (
     DatagramReader,
@@ -1135,6 +1136,57 @@ async def test_tls_upgrade_restarts_the_transport_it_paused(
         # once drained, reading must go on: the peer echoes what we send next.
         await secured.sendall(b"b")
         assert await asyncio.wait_for(secured.recv(1), 5) == b"b"
+
+
+@pytest.mark.skipif(
+    sys.implementation.name == "pypy", reason="Known PyPy memoryview limitations"
+)
+@pytest.mark.asyncio
+async def test_unpausable_transport_retains_unread_bytes() -> None:
+    reader = AsyncBufferedReader(asyncio.get_running_loop())
+    transport = Mock(spec=asyncio.ReadTransport)
+    transport.pause_reading.side_effect = NotImplementedError
+    reader.set_transport(transport)
+
+    payload = bytes(range(256)) * 1024
+    reader.feed_data(payload)
+    assert await reader.read(3) == payload[:3]
+    reader.feed_data(b"tail")
+    reader.feed_eof()
+
+    assert await reader.read() == payload[3:] + b"tail"
+    transport.pause_reading.assert_called_once_with()
+    transport.resume_reading.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_buffered_reader_readexactly_and_partial_eof() -> None:
+    loop = asyncio.get_running_loop()
+    reader = AsyncBufferedReader(loop)
+    assert await reader.read(0) == b""
+    assert await reader.readexactly(0) == b""
+    with pytest.raises(ValueError):
+        await reader.readexactly(-1)
+
+    loop.call_soon(reader.feed_data, b"abc")
+    assert await reader.readexactly(2) == b"ab"
+    reader.feed_eof()
+    with pytest.raises(asyncio.IncompleteReadError) as caught:
+        await reader.readexactly(4)
+    assert caught.value.partial == b"c"
+    assert caught.value.expected == 4
+    assert await reader.read(1) == b""
+
+
+@pytest.mark.asyncio
+async def test_buffered_reader_propagates_transport_error() -> None:
+    reader = AsyncBufferedReader(asyncio.get_running_loop())
+    error = ConnectionResetError()
+    reader.set_exception(error)
+    for read in (reader.read, reader.readexactly):
+        with pytest.raises(ConnectionResetError) as caught:
+            await read(1)
+        assert caught.value is error
 
 
 @pytest.mark.asyncio
