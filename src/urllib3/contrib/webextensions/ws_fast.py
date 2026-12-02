@@ -24,6 +24,7 @@ from ...exceptions import ProtocolError, ReadTimeoutError
 from ...util.traffic_police import UnavailableTraffic
 from ...util.ssltransport import SSLTransport
 from ...util.wait import wait_for_read
+from ..bulkio import met_ahead
 from .protocol import ExtensionFromHTTP
 
 if typing.TYPE_CHECKING:
@@ -324,6 +325,9 @@ class FastWebSocketExtensionFromHTTP(_WebsocketsEngine, ExtensionFromHTTP):
             pending_sock = pending_sock.socket
         pending = getattr(pending_sock, "pending", None)
         if pending is not None and pending():
+            return None
+        # a read ahead may have taken the end of the stream already.
+        if met_ahead(sock):
             return None
         if self._read_deadline is None:
             self._read_timeout = sock.gettimeout()

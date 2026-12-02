@@ -921,6 +921,29 @@ async def test_small_reads_use_buffered_inner_tls_plaintext(
 
 
 @pytest.mark.asyncio
+async def test_reads_do_not_wait_for_a_socket_already_read_ahead(
+    websocket_connection: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with websocket_connection(True, timeout=5) as (ws, peer, call, _):
+        module = sys.modules[type(ws).__module__]
+        before_pick = ws._before_read_pick
+        waits: list[Any] = []
+
+        def observe(conn: Any) -> Any:
+            wait = before_pick(conn)
+            waits.append(wait)
+            return wait
+
+        # an earlier read went past the bytes it returned and met the end of
+        # the stream: the kernel has nothing left to make the socket readable.
+        monkeypatch.setattr(module, "met_ahead", lambda sock: True)
+        monkeypatch.setattr(ws, "_before_read_pick", observe)
+        peer.send("x")
+        assert await call(ws.next_payload) == "x"
+        assert waits and all(wait is None for wait in waits)
+
+
+@pytest.mark.asyncio
 async def test_multiplexed_websocket_queued_close_is_idempotent(
     http3_peer: HTTP3Peer, monkeypatch: pytest.MonkeyPatch
 ) -> None:

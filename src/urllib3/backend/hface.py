@@ -39,6 +39,7 @@ from ..contrib.hface.events import (
     StreamResetReceived,
     StreamStopSendingReceived,
 )
+from ..contrib.bulkio import TLS_SOCKET_TYPE, met_ahead, recv_tls
 from ..contrib.ssa._gro import (
     GenericSegmentOffloadUnsupported,
     _sock_has_gro,
@@ -911,7 +912,12 @@ class HfaceBackend(BaseBackend):
                     )
                     pending_sock = pending_sock.socket
                 pending = getattr(pending_sock, "pending", None)
-                if not buffered and not (pending is not None and pending()):
+                if (
+                    not buffered
+                    and not (pending is not None and pending())
+                    # a read ahead may have taken the end of the stream already.
+                    and not met_ahead(self.sock)
+                ):
                     if not wait_for_read(self.sock, timeout=0):
                         return False
         except OSError:
@@ -930,6 +936,9 @@ class HfaceBackend(BaseBackend):
                         gro=self._dgram_gro_enabled,
                         burst=True,
                     )
+                elif self.sock.__class__ is TLS_SOCKET_TYPE:
+                    # also reports what a previous read ahead may have met.
+                    peek_data = recv_tls(self.sock, self.blocksize)  # type: ignore[arg-type]
                 else:
                     peek_data = self.sock.recv(self.blocksize)
             except (SocketTimeout, BlockingIOError):
@@ -995,6 +1004,8 @@ class HfaceBackend(BaseBackend):
         gro_enabled = self._dgram_gro_enabled
         blocksize = self.blocksize
         is_quic = self._svn is HttpVersion.h3
+        # we hold the connection: nobody else reads, writes or retimes that socket.
+        is_tls = sock.__class__ is TLS_SOCKET_TYPE
 
         _has_next_timer = hasattr(protocol, "next_timer")
 
@@ -1069,7 +1080,11 @@ class HfaceBackend(BaseBackend):
                 )
                 try:
                     if sub is None:
-                        data_in = sock.recv(blocksize)
+                        if is_tls:
+                            # a TLS socket yields a single record per read otherwise.
+                            data_in = recv_tls(sock, blocksize)  # type: ignore[arg-type]
+                        else:
+                            data_in = sock.recv(blocksize)
                     else:
                         with sub:
                             if is_quic:
