@@ -1530,6 +1530,17 @@ class TestAsyncResponse:
                 await resp.read()
             assert e.value.args[0] == mac_error
 
+    async def test_timeout_ssl_error_on_read(self) -> None:
+        timeout_error = ssl.SSLError("The read operation timed out")
+
+        fp = BytesIO(b"")
+        with mock.patch.object(fp, "read", side_effect=timeout_error):
+            resp = AsyncHTTPResponse(fp, preload_content=False)
+            with pytest.raises(ReadTimeoutError) as e:
+                await resp.read()
+
+        assert e.value.__cause__ is timeout_error
+
     async def test_json(self) -> None:
         fp = _make_async_fp(b'{"key": "value"}')
         resp = AsyncHTTPResponse(fp, preload_content=False)

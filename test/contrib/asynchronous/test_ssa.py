@@ -16,6 +16,7 @@ import trustme
 
 from urllib3._constant import UDP_LINUX_GRO, UDP_LINUX_SEGMENT
 from urllib3.contrib import ssa
+from urllib3.contrib.bulkio._async import AsyncBufferedReader
 from urllib3.contrib.ssa import AsyncSocket, _gro
 from urllib3.contrib.ssa._gro import (
     DatagramReader,
@@ -903,6 +904,7 @@ async def stream_pair(
     tls: bool = False,
     *,
     peer_may_abort: bool = False,
+    speak_first: bytes = b"",
 ) -> AsyncIterator[tuple[AsyncSocket, ssl.SSLContext]]:
     ca = trustme.CA()
     server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -918,6 +920,9 @@ async def stream_pair(
         assert task is not None
         handlers.append(task)
         try:
+            if speak_first:
+                writer.write(speak_first)
+                await writer.drain()
             while True:
                 data = await reader.read(65536)
                 if not data:
@@ -1087,6 +1092,153 @@ async def test_read_waits_for_tls_upgrade_to_finish(
                     *([reader] if reader is not None else []),
                     return_exceptions=True,
                 )
+
+
+@pytest.mark.asyncio
+async def test_read_started_before_tls_upgrade_gets_what_follows_it() -> None:
+    async with stream_pair(tls=True, speak_first=b"hello") as (sock, ctx):
+        reader = asyncio.create_task(sock.recv(5))
+        try:
+            await asyncio.sleep(0.05)
+            assert not reader.done()
+            secured = await sock.wrap_socket(ctx, server_hostname="localhost")
+            first = await asyncio.wait_for(reader, 5)
+            assert isinstance(first, bytes)
+            assert await receive_stream(secured, 5, first) == b"hello"
+        finally:
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_tls_upgrade_restarts_the_transport_it_paused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loop = asyncio.get_running_loop()
+    start_tls = loop.start_tls
+    burst = b"a" * (256 * 1024)
+
+    async with stream_pair(tls=True, speak_first=burst) as (sock, ctx):
+
+        async def held_start_tls(*args: Any, **kwargs: Any) -> Any:
+            transport = await start_tls(*args, **kwargs)
+            # hold the upgrade until the burst made the reader stop its transport.
+            async with timeout(5):
+                while not getattr(sock._reader, "_paused"):
+                    await asyncio.sleep(0.01)
+            return transport
+
+        monkeypatch.setattr(loop, "start_tls", held_start_tls)
+        secured = await sock.wrap_socket(ctx, server_hostname="localhost")
+        first = await secured.recv()
+        assert isinstance(first, bytes)
+        assert await receive_stream(secured, len(burst), first) == burst
+        # once drained, reading must go on: the peer echoes what we send next.
+        await secured.sendall(b"b")
+        assert await asyncio.wait_for(secured.recv(1), 5) == b"b"
+
+
+@pytest.mark.skipif(
+    sys.implementation.name == "pypy", reason="Known PyPy memoryview limitations"
+)
+@pytest.mark.asyncio
+async def test_unpausable_transport_retains_unread_bytes() -> None:
+    reader = AsyncBufferedReader(asyncio.get_running_loop())
+    transport = Mock(spec=asyncio.ReadTransport)
+    transport.pause_reading.side_effect = NotImplementedError
+    reader.set_transport(transport)
+
+    payload = bytes(range(256)) * 1024
+    reader.feed_data(payload)
+    assert await reader.read(3) == payload[:3]
+    reader.feed_data(b"tail")
+    reader.feed_eof()
+
+    assert await reader.read() == payload[3:] + b"tail"
+    transport.pause_reading.assert_called_once_with()
+    transport.resume_reading.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_buffered_reader_readexactly_and_partial_eof() -> None:
+    loop = asyncio.get_running_loop()
+    reader = AsyncBufferedReader(loop)
+    assert await reader.read(0) == b""
+    assert await reader.readexactly(0) == b""
+    with pytest.raises(ValueError):
+        await reader.readexactly(-1)
+
+    loop.call_soon(reader.feed_data, b"abc")
+    assert await reader.readexactly(2) == b"ab"
+    reader.feed_eof()
+    with pytest.raises(asyncio.IncompleteReadError) as caught:
+        await reader.readexactly(4)
+    assert caught.value.partial == b"c"
+    assert caught.value.expected == 4
+    assert await reader.read(1) == b""
+
+
+@pytest.mark.asyncio
+async def test_buffered_reader_propagates_transport_error() -> None:
+    reader = AsyncBufferedReader(asyncio.get_running_loop())
+    error = ConnectionResetError()
+    reader.set_exception(error)
+    for read in (reader.read, reader.readexactly):
+        with pytest.raises(ConnectionResetError) as caught:
+            await read(1)
+        assert caught.value is error
+
+
+@pytest.mark.asyncio
+async def test_cancelled_readexactly_consumes_nothing() -> None:
+    async with stream_pair() as (sock, _):
+        reader = sock._reader
+        assert isinstance(reader, asyncio.StreamReader)
+        await sock.sendall(b"a")
+        async with timeout(5):
+            while not getattr(reader, "_buffer"):
+                await asyncio.sleep(0.01)
+        pending = asyncio.create_task(reader.readexactly(2))
+        await asyncio.sleep(0.05)
+        assert not pending.done()
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert await sock.recv(2) == b"a"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("buffered", [b"", b"one"])
+async def test_stream_reader_reads_until_eof(buffered: bytes) -> None:
+    async with stream_pair() as (sock, _):
+        reader = sock._reader
+        assert isinstance(reader, asyncio.StreamReader)
+        if buffered:
+            await sock.sendall(buffered)
+            async with timeout(5):
+                while len(getattr(reader, "_buffer")) < len(buffered):
+                    await asyncio.sleep(0.01)
+        everything = asyncio.create_task(reader.read())
+        await asyncio.sleep(0.05)
+        # nothing ended the stream yet: there is no reason to return.
+        assert not everything.done()
+        await sock.sendall(b"two")
+        await asyncio.sleep(0.05)
+        assert not everything.done()
+        reader.feed_eof()
+        assert await asyncio.wait_for(everything, 5) == buffered + b"two"
+
+
+@pytest.mark.asyncio
+async def test_idle_stream_reader_holds_no_buffer() -> None:
+    async with stream_pair() as (sock, _):
+        reader = sock._reader
+        assert len(getattr(reader, "_view")) == 0
+        await sock.sendall(b"ping")
+        first = await sock.recv()
+        assert isinstance(first, bytes)
+        assert await receive_stream(sock, 4, first) == b"ping"
+        assert len(getattr(reader, "_view")) == 0
 
 
 @pytest.mark.asyncio

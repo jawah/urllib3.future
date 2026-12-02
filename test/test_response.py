@@ -1738,6 +1738,17 @@ class TestResponse:
                 resp.read()
             assert e.value.args[0] == mac_error
 
+    def test_timeout_ssl_error_on_read(self) -> None:
+        timeout_error = ssl.SSLError("The read operation timed out")
+
+        fp = BytesIO(b"")
+        with mock.patch.object(fp, "read", side_effect=timeout_error):
+            resp = HTTPResponse(fp, preload_content=False)
+            with pytest.raises(ReadTimeoutError) as e:
+                resp.read()
+
+        assert e.value.__cause__ is timeout_error
+
 
 class MockChunkedEncodingResponse:
     def __init__(self, content: list[bytes]) -> None:

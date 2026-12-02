@@ -224,12 +224,14 @@ def tests_impl(
 ) -> None:
     # Install deps and the package itself.
     session.install("-U", "pip", "setuptools", silent=False)
-    session.install("-r", "dev-requirements.txt", "--require-hashes", silent=False)
-
+    source_options = []
     if "FIPS_MODE" in os.environ:
-        # we must ensure cryptography is using the system OpenSSL build
+        # Rebuild the locked cryptography against the system FIPS OpenSSL.
         session.run("pip", "uninstall", "cryptography", "-y")
-        session.run("pip", "install", "cryptography", "--no-binary", "cryptography")
+        source_options = ["--no-binary=cryptography", "--no-cache-dir"]
+    session.install(
+        "-r", "dev-requirements.txt", "--require-hashes", *source_options, silent=False
+    )
 
     if "URLLIB3_NO_OVERRIDE" in os.environ:
         session.run("pip", "uninstall", "-y", "urllib3")

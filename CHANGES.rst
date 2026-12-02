@@ -1,3 +1,11 @@
+2.25.909 (2026-12-02)
+=====================
+
+- **Faster HTTPS response reads for HTTP/1.1 and HTTP/2.** Synchronous connections now
+  process available TLS records in batches, and a more efficient asyncio read path reduces
+  copying. Both preloaded responses and streaming downloads benefit, with nearly **2x the
+  throughput**.
+
 2.25.908 (2026-11-30)
 =====================
 
