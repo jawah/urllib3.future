@@ -18,7 +18,13 @@ from urllib3.contrib.webextensions import (
     WebSocketExtensionFromHTTP,
 )
 from urllib3.exceptions import LocationValueError
-from urllib3.poolmanager import PoolKey, PoolManager, ProxyManager, key_fn_by_scheme
+from urllib3.poolmanager import (
+    PoolKey,
+    PoolManager,
+    ProxyManager,
+    _default_key_normalizer,
+    key_fn_by_scheme,
+)
 from urllib3.response import HTTPResponse
 from urllib3.util import retry, timeout
 from urllib3.util.url import Url
@@ -528,6 +534,57 @@ class TestPoolManager:
         p = PoolManager(retries=100)
         merged = p._merge_pool_kwargs({"invalid_key": None})
         assert p.connection_pool_kw == merged
+
+    def test_pool_key_holds_the_context_and_nothing_else(self) -> None:
+        """Assert a field the context does not name is left to None."""
+        key = key_fn_by_scheme["http"](
+            {
+                "scheme": "HTTP",
+                "host": "Example.COM",
+                "port": 8080,
+                "retries": 3,
+                "_proxy_headers": {"A": "b"},
+                "socket_options": [(1, 2, 3)],
+            }
+        )
+
+        expected: dict[str, typing.Any] = dict.fromkeys(PoolKey._fields)
+        expected.update(
+            key_scheme="http",
+            key_host="example.com",
+            key_port=8080,
+            key_retries=3,
+            key__proxy_headers=frozenset({("A", "b")}),
+            key_socket_options=((1, 2, 3),),
+            key_blocksize=DEFAULT_BLOCKSIZE,
+        )
+
+        assert type(key) is PoolKey
+        assert key._asdict() == expected
+
+    def test_pool_key_names_the_key_it_does_not_know(self) -> None:
+        """Assert an unknown context key is still reported by its name."""
+        with pytest.raises(TypeError, match="key_not_a_thing"):
+            key_fn_by_scheme["http"](
+                {"scheme": "http", "host": "example.com", "not_a_thing": 1}
+            )
+
+    def test_pool_key_of_another_class(self) -> None:
+        """Assert a custom key class is filled the same way, defaults included."""
+
+        class NarrowKey(typing.NamedTuple):
+            key_scheme: str
+            key_host: str
+            key_blocksize: int | None
+            key_port: int | None = 80
+
+        key = _default_key_normalizer(
+            NarrowKey,  # type: ignore[arg-type]
+            {"scheme": "HTTPS", "host": "Example.COM"},
+        )
+
+        assert isinstance(key, NarrowKey)
+        assert tuple(key) == ("https", "example.com", DEFAULT_BLOCKSIZE, None)
 
     def test_pool_manager_no_url_absolute_form(self) -> None:
         """Valides we won't send a request with absolute form without a proxy"""

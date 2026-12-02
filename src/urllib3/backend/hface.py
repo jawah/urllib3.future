@@ -1173,7 +1173,13 @@ class HfaceBackend(BaseBackend):
                 if receive_first:
                     send_pending()
 
-            for event in protocol.events(stream_id=stream_id):  # type: Event
+            # what protocol.events() does, without a generator per round.
+            while True:
+                event = protocol.next_event(stream_id)
+
+                if event is None:
+                    break
+
                 if isinstance(event, StreamStopSendingReceived):
                     continue  # Only the upload ended; keep waiting for the response.
                 stream_related_event: bool = hasattr(event, "stream_id")
