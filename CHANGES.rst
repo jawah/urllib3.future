@@ -1,4 +1,4 @@
-2.26.900 (2026-12-01)
+2.26.900 (2026-12-02)
 =====================
 
 - **Faster HTTPS response reads for HTTP/1.1 and HTTP/2.** Synchronous connections now
