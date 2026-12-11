@@ -1,14 +1,55 @@
 from __future__ import annotations
 
+import socket
+import threading
+from contextlib import contextmanager
+from typing import Iterator
+from unittest import mock
+
 import pytest
 from test.conftest import DNSUDPServer
 
 from urllib3 import PoolManager
+from urllib3.connection import HTTPConnection, HTTPSConnection
 from urllib3.connectionpool import log as cp_logger
 from urllib3.exceptions import InsecureRequestWarning, NewConnectionError
 
 from .. import LogRecorder
 from ..conftest import ServerConfig
+
+
+@contextmanager
+def _loser_clears_its_socket(
+    connection_cls: type[HTTPConnection],
+) -> Iterator[list[bool]]:
+    """Hold the IPv4 challenger mid-connect, with a socket it clears once interrupted."""
+    release = threading.Event()
+    closed: list[bool] = []
+    real_connect = connection_cls.connect
+
+    class VanishingSocket:
+        def __init__(self, conn: HTTPConnection) -> None:
+            self.conn = conn
+
+        def shutdown(self, how: int) -> None:
+            # what the connecting thread does once its I/O gets interrupted.
+            self.conn.sock = None
+
+        def close(self) -> None:
+            closed.append(True)
+
+    def connect(conn: HTTPConnection) -> None:
+        if conn._socket_family != socket.AF_INET:
+            return real_connect(conn)
+        conn.sock = VanishingSocket(conn)  # type: ignore[assignment]
+        release.wait(5)
+        raise OSError("lost the race")
+
+    try:
+        with mock.patch.object(connection_cls, "connect", connect):
+            yield closed
+    finally:
+        release.set()
 
 
 class TestHappyEyeballsOverHTTPS:
@@ -172,6 +213,19 @@ class TestHappyEyeballsOverHTTPS:
             assert choose_dual_stack
             assert not ineligible_records
             assert r.status == 200
+
+    def test_loser_clearing_its_socket_during_cleanup(
+        self, ipv6_san_server: ServerConfig
+    ) -> None:
+        with _loser_clears_its_socket(HTTPSConnection) as closed, PoolManager(
+            happy_eyeballs=True,
+            resolver="in-memory://default?hosts=dummy.io:240.0.0.0,dummy.io:[::1]",
+            cert_reqs=0,
+        ) as pm:
+            with pytest.warns(InsecureRequestWarning):
+                r = pm.urlopen("GET", f"https://dummy.io:{ipv6_san_server.port}/")
+            assert r.status == 200
+        assert closed == [True]
 
     def test_with_all_tarpit_implicit_timeout(self) -> None:
         """In the synchronous context, using HEB algorithm, we cannot set the infinite wait.
@@ -374,6 +428,17 @@ class TestHappyEyeballsOverHTTP:
             assert choose_dual_stack
             assert not ineligible_records
             assert r.status == 200
+
+    def test_loser_clearing_its_socket_during_cleanup(
+        self, ipv6_plain_server: ServerConfig
+    ) -> None:
+        with _loser_clears_its_socket(HTTPConnection) as closed, PoolManager(
+            happy_eyeballs=True,
+            resolver="in-memory://default?hosts=dummy.io:240.0.0.0,dummy.io:[::1]",
+        ) as pm:
+            r = pm.urlopen("GET", f"http://dummy.io:{ipv6_plain_server.port}/")
+            assert r.status == 200
+        assert closed == [True]
 
     def test_with_all_tarpit_implicit_timeout(self) -> None:
         """In the synchronous context, using HEB algorithm, we cannot set the infinite wait.
