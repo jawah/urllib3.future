@@ -73,69 +73,69 @@ def test_expired_quic_timer_reports_closed_socket_as_oserror() -> None:
 
 
 @pytest.mark.parametrize("error", [socket.timeout, BlockingIOError, InterruptedError])
-def test_quic_burst_does_not_defer_transient_errors(
-    udp_pair: tuple[socket.socket, socket.socket],
-    error: type[OSError],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Keep the second read on the ordinary receive path on every platform.
-    monkeypatch.setattr(_gro, "_batch_type", None)
-    receiver, sender = udp_pair
-    reader = _gro.DatagramReadAhead(receiver)
-    sender.send(b"first")
-    assert wait_for_read(receiver, timeout=1)
-    native_receive = _gro.sync_recv_gro
-    calls = 0
+def test_quic_burst_does_not_defer_transient_errors(error: type[OSError]) -> None:
+    class Receiver(socket.socket):
+        calls = 0
 
-    def vanishing_second_datagram(sock: socket.socket, bufsize: int) -> Any:
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            data = native_receive(sock, bufsize)
-            sender.send(b"dropped")
-            assert wait_for_read(sock, timeout=1)
-            return data
-        raise error()
+        def recv(self, bufsize: int, flags: int = 0) -> bytes:
+            self.calls += 1
+            if self.calls == 1:
+                data = super().recv(bufsize, flags)
+                # Readable again, yet the second datagram is gone by the next read.
+                sender.send(b"dropped")
+                assert wait_for_read(self, timeout=1)
+                return data
+            raise error()
 
-    with patch.object(_gro, "sync_recv_gro", vanishing_second_datagram):
+    with Receiver(type=socket.SOCK_DGRAM) as receiver, socket.socket(
+        type=socket.SOCK_DGRAM
+    ) as sender:
+        receiver.bind(("127.0.0.1", 0))
+        receiver.settimeout(1)
+        sender.connect(receiver.getsockname())
+        reader = _gro.DatagramReadAhead(receiver)
+        sender.send(b"first")
         assert (
             _gro.sync_recv_dgram(
-                receiver, 65535, gro=True, burst=True, read_ahead=reader
+                receiver, 65535, gro=False, burst=True, read_ahead=reader
             )
             == b"first"
         )
-    assert calls == 2
-    assert not reader
+        assert receiver.calls == 2
+        assert not reader
 
 
 @pytest.mark.parametrize("with_read_ahead", [False, True])
 def test_quic_burst_reports_socket_closed_meanwhile_as_oserror(
     with_read_ahead: bool,
 ) -> None:
+    class Receiver(socket.socket):
+        def recv(self, bufsize: int, flags: int = 0) -> bytes:
+            data = super().recv(bufsize, flags)
+            self.close()
+            return data
+
     with socket.socket(type=socket.SOCK_DGRAM) as sender:
-        receiver = socket.socket(type=socket.SOCK_DGRAM)
+        receiver = Receiver(type=socket.SOCK_DGRAM)
         receiver.bind(("127.0.0.1", 0))
         receiver.settimeout(1)
         sender.connect(receiver.getsockname())
         reader = _gro.DatagramReadAhead(receiver) if with_read_ahead else None
         sender.send(b"first")
-        native_receive = _gro.sync_recv_gro
-
-        def close_after_first_datagram(sock: socket.socket, bufsize: int) -> Any:
-            data = native_receive(sock, bufsize)
-            sock.close()
-            return data
-
         read = partial(
-            _gro.sync_recv_dgram, receiver, 65535, gro=True, read_ahead=reader
+            _gro.sync_recv_dgram,
+            receiver,
+            65535,
+            gro=False,
+            burst=True,
+            read_ahead=reader,
         )
-        with patch.object(_gro, "sync_recv_gro", close_after_first_datagram):
-            if reader is not None:
-                # What was received is delivered before the error.
-                assert read(burst=True) == b"first"
-                assert reader
-            with pytest.raises(OSError) as closed:
-                read(burst=True)
+        if reader is not None:
+            # What was received is delivered before the error.
+            assert read() == b"first"
+            assert reader
+        with pytest.raises(OSError) as closed:
+            read()
         assert closed.value.errno == errno.EBADF
         assert not reader
 
