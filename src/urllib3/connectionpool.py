@@ -205,22 +205,25 @@ def idle_conn_watch_task(
                     if idle_delay < 1.0:
                         continue
 
-                    conn.peek_and_react()
+                    try:
+                        conn.peek_and_react()
 
-                    if (
-                        keepalive_delay is not None
-                        and keepalive_idle_window is not None
-                    ):
-                        connected_at = conn.connected_at
+                        if (
+                            keepalive_delay is not None
+                            and keepalive_idle_window is not None
+                        ):
+                            connected_at = conn.connected_at
 
-                        if connected_at is not None:
-                            since_connection_delay = now - connected_at
+                            if connected_at is not None:
+                                since_connection_delay = now - connected_at
 
-                            if since_connection_delay <= keepalive_delay:
-                                if idle_delay >= keepalive_idle_window:
-                                    pool.num_pings += 1
-                                    conn.ping()
-                                    conn.peek_and_react(expect_frame=True)
+                                if since_connection_delay <= keepalive_delay:
+                                    if idle_delay >= keepalive_idle_window:
+                                        pool.num_pings += 1
+                                        conn.ping()
+                                        conn.peek_and_react(expect_frame=True)
+                    except OSError:  # The socket died under us: drop it, keep watching.
+                        conn.close()
             except AttributeError:
                 return
             finally:
