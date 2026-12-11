@@ -41,6 +41,7 @@ from ..contrib.hface.events import (
 )
 from ..contrib.bulkio import TLS_SOCKET_TYPE, met_ahead, recv_tls
 from ..contrib.ssa._gro import (
+    DatagramReadAhead,
     GenericSegmentOffloadUnsupported,
     _sock_has_gro,
     _sock_has_gso,
@@ -174,6 +175,7 @@ class HfaceBackend(BaseBackend):
         self._max_tolerable_delay_for_upgrade: float | None = None
 
         # GRO/GSO flags — set properly in _post_conn() for DGRAM sockets
+        self._dgram_read_ahead: DatagramReadAhead | None = None
         self._dgram_gro_enabled: bool = False
         self._dgram_gso_enabled: bool = False
 
@@ -575,9 +577,11 @@ class HfaceBackend(BaseBackend):
         self.conn_info.http_version = self._svn
 
         if self.sock.type == SOCK_DGRAM:
+            self._dgram_read_ahead = DatagramReadAhead(self.sock)
             self._dgram_gro_enabled = _sock_has_gro(self.sock)
             self._dgram_gso_enabled = _sock_has_gso(self.sock)
         else:
+            self._dgram_read_ahead = None
             self._dgram_gro_enabled = False
             self._dgram_gso_enabled = False
 
@@ -914,6 +918,7 @@ class HfaceBackend(BaseBackend):
                 pending = getattr(pending_sock, "pending", None)
                 if (
                     not buffered
+                    and not self._dgram_read_ahead
                     and not (pending is not None and pending())
                     # a read ahead may have taken the end of the stream already.
                     and not met_ahead(self.sock)
@@ -935,6 +940,7 @@ class HfaceBackend(BaseBackend):
                         self.blocksize,
                         gro=self._dgram_gro_enabled,
                         burst=True,
+                        read_ahead=self._dgram_read_ahead,
                     )
                 elif self.sock.__class__ is TLS_SOCKET_TYPE:
                     # also reports what a previous read ahead may have met.
@@ -1089,8 +1095,14 @@ class HfaceBackend(BaseBackend):
                         with sub:
                             if is_quic:
                                 data_in = sync_recv_dgram(
-                                    sock, blocksize, gro=gro_enabled, burst=True
+                                    sock,
+                                    blocksize,
+                                    gro=gro_enabled,
+                                    burst=True,
+                                    read_ahead=self._dgram_read_ahead,
                                 )
+                                if not data_in:  # An empty UDP datagram is not EOF.
+                                    continue
                             else:
                                 data_in = sock.recv(blocksize)
                 except (
@@ -1647,7 +1659,10 @@ class HfaceBackend(BaseBackend):
             with sub:
                 if self._svn is HttpVersion.h3:
                     data_in = sync_recv_dgram(
-                        self.sock, self.blocksize, gro=self._dgram_gro_enabled
+                        self.sock,
+                        self.blocksize,
+                        gro=self._dgram_gro_enabled,
+                        read_ahead=self._dgram_read_ahead,
                     )
                 else:
                     data_in = self.sock.recv(self.blocksize)
@@ -2022,7 +2037,10 @@ class HfaceBackend(BaseBackend):
                 with sub:
                     if self._svn is HttpVersion.h3:
                         data_in = sync_recv_dgram(
-                            self.sock, self.blocksize, gro=self._dgram_gro_enabled
+                            self.sock,
+                            self.blocksize,
+                            gro=self._dgram_gro_enabled,
+                            read_ahead=self._dgram_read_ahead,
                         )
                     else:
                         data_in = self.sock.recv(self.blocksize)
@@ -2156,6 +2174,9 @@ class HfaceBackend(BaseBackend):
     def close(self) -> None:
         # Another thread may clear these attributes while this close is in progress.
         sock, protocol = self.sock, self._protocol
+        read_ahead, self._dgram_read_ahead = self._dgram_read_ahead, None
+        if read_ahead is not None:
+            read_ahead.close()
         if sock:
             if protocol is not None:
                 try:

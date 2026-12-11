@@ -348,7 +348,8 @@ class HTTP3ProtocolAioQuicImpl(HTTP3Protocol):
             # the QUIC state machine returns datagrams (addr, packet)
             # the client never have to worry about the destination
             # unless server yield a preferred address?
-            self._packets.extend(e[0] for e in self._quic.datagrams_to_send(now=now))
+            for datagram, _ in self._quic.datagrams_to_send(now=now):
+                self._packets.append(datagram)
             self._next_timer = self._quic.get_timer()
 
         if not self._packets:
