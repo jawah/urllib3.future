@@ -969,6 +969,29 @@ async def test_reads_do_not_wait_while_datagrams_are_read_ahead(
 
 
 @pytest.mark.asyncio
+async def test_close_frame_carries_a_valid_status_code(
+    websocket_connection: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with websocket_connection(False, timeout=5) as (ws, _, call, _):
+        sent: list[bytes] = []
+        sendall = ws._dsa.sendall
+
+        def spy(data: bytes) -> Any:
+            sent.append(bytes(data))
+            return sendall(data)
+
+        monkeypatch.setattr(ws._dsa, "sendall", spy)
+        await call(ws.close)
+        (frame,) = sent
+        assert frame[0] == 0x88  # FIN + close
+        mask, masked = frame[2:6], frame[6:]
+        assert len(masked) == frame[1] & 0x7F
+        payload = bytes(byte ^ mask[i % 4] for i, byte in enumerate(masked))
+        # RFC 6455 reserves 0-999. No status at all is fine, 1000 is a normal closure.
+        assert payload[:2] in (b"", (1000).to_bytes(2, "big"))
+
+
+@pytest.mark.asyncio
 async def test_multiplexed_websocket_queued_close_is_idempotent(
     http3_peer: HTTP3Peer, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -138,7 +138,7 @@ class AsyncWebSocketExtensionFromHTTP(AsyncExtensionFromHTTP):
                         return
                     if not self._remote_shutdown:
                         try:
-                            data_to_send = self._protocol.send(CloseConnection(0))
+                            data_to_send = self._protocol.send(CloseConnection(1000))
                             await dsa.sendall(data_to_send)
                         except (WebSocketProtocolError, OSError, AssertionError):
                             pass

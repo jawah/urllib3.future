@@ -245,7 +245,7 @@ class TestWebExtensions(TraefikTestCase):
             assert event_b.data == b"Foo Bar Baz!"
 
             await resp.extension.send_payload(
-                protocol.send(wsproto.events.CloseConnection(0))
+                protocol.send(wsproto.events.CloseConnection(1000))
             )
 
             # gracefully close the sub protocol.
