@@ -572,6 +572,44 @@ def test_quic_receive_batch_reuses_small_reads_and_releases_large_reads(
 
 
 @requires_recvmmsg
+def test_quic_receive_batch_is_discarded_when_pages_cannot_be_released(
+    udp_pair: tuple[socket.socket, socket.socket],
+) -> None:
+    import mmap
+
+    receiver, sender = udp_pair
+    reader = _gro.DatagramReadAhead(receiver)
+    packets = [b"first", b"second"]
+    for packet in packets:
+        sender.send(packet)
+    native_madvise = _recvmmsg._madvise
+    refused: list[int] = []
+
+    def refuse_release(payload: Any, option: int, *args: int) -> None:
+        if option != _recvmmsg._DONTNEED:
+            return native_madvise(payload, option, *args)
+        refused.append(option)
+        raise OSError(errno.ENOMEM, "injected")
+
+    # Every datagram counts as a large read, whatever the page size is.
+    with patch.object(mmap, "PAGESIZE", 1), patch.object(
+        _recvmmsg, "_madvise", refuse_release
+    ):
+        assert (
+            _gro.sync_recv_dgram(
+                receiver, 65535, gro=False, burst=True, read_ahead=reader
+            )
+            == packets
+        )
+    assert len(refused) == 1
+    assert not reader._idle
+
+
+def test_gro_unpack_keeps_empty_datagram_with_control_flags() -> None:
+    assert _gro._unpack_gro(b"", [], _gro._MSG_CTRUNC or 8, 65535) == b""
+
+
+@requires_recvmmsg
 @pytest.mark.parametrize("during_receive", [False, True])
 def test_quic_connection_close_releases_batch(during_receive: bool) -> None:
     from urllib3.backend.hface import HfaceBackend
