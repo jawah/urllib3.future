@@ -23,7 +23,7 @@ def _loser_clears_its_socket(
     connection_cls: type[HTTPConnection],
 ) -> Iterator[list[bool]]:
     """Hold the IPv4 challenger mid-connect, with a socket it clears once interrupted."""
-    release = threading.Event()
+    release, loser_ready = threading.Event(), threading.Event()
     closed: list[bool] = []
     real_connect = connection_cls.connect
 
@@ -40,8 +40,10 @@ def _loser_clears_its_socket(
 
     def connect(conn: HTTPConnection) -> None:
         if conn._socket_family != socket.AF_INET:
+            assert loser_ready.wait(5)
             return real_connect(conn)
         conn.sock = VanishingSocket(conn)  # type: ignore[assignment]
+        loser_ready.set()
         release.wait(5)
         raise OSError("lost the race")
 
