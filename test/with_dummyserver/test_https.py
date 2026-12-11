@@ -1479,6 +1479,9 @@ eu6FSqdQgPCnXEqULl8FmTxSQeDNtGPPAUO6nIPcj2A781q0tHuu2guQOHXvgR1m
         except AttributeError:
             pytest.skip("Couldn't set 'SSLContext.hostname_checks_common_name'")
 
+        expect_match = no_san_server.host == "localhost" and (
+            use_assert_hostname or not no_san_server.native_rejects_common_name(ctx)
+        )
         err: MaxRetryError | None
         try:
             with HTTPSConnectionPool(
@@ -1494,17 +1497,18 @@ eu6FSqdQgPCnXEqULl8FmTxSQeDNtGPPAUO6nIPcj2A781q0tHuu2guQOHXvgR1m
         else:
             err = None
 
-        # commonName is only valid for DNS names, not IP addresses.
-        if no_san_server.host == "localhost":
+        if expect_match:
             assert err is None
-
-        # IP addresses should fail for commonName.
         else:
             assert err is not None
             assert type(err.reason) == SSLError
             assert isinstance(
                 err.reason.args[0], (ssl.SSLCertVerificationError, CertificateError)
             )
+            if no_san_server.host == "localhost":
+                verification_error = err.reason.args[0]
+                assert isinstance(verification_error, ssl.SSLCertVerificationError)
+                assert verification_error.verify_code == 62
 
     def test_assert_hostname_invalid_san(
         self, no_localhost_san_server: ServerConfig

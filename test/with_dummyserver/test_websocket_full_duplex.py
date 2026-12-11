@@ -944,6 +944,31 @@ async def test_reads_do_not_wait_for_a_socket_already_read_ahead(
 
 
 @pytest.mark.asyncio
+async def test_reads_do_not_wait_while_datagrams_are_read_ahead(
+    websocket_connection: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+
+    async with websocket_connection(True, timeout=5) as (ws, peer, call, _):
+        before_pick = ws._before_read_pick
+        waits: list[Any] = []
+
+        def observe(conn: Any) -> Any:
+            # a burst left datagrams queued: the kernel has already handed them
+            # over, so the socket alone would never become readable.
+            monkeypatch.setattr(conn, "_dgram_read_ahead", Mock())
+            wait = before_pick(conn)
+            waits.append(wait)
+            return wait
+
+        monkeypatch.setattr(ws, "_before_read_pick", observe)
+        peer.send("x")
+        assert await call(ws.next_payload) == "x"
+        assert waits and all(wait is None for wait in waits)
+        monkeypatch.undo()
+
+
+@pytest.mark.asyncio
 async def test_multiplexed_websocket_queued_close_is_idempotent(
     http3_peer: HTTP3Peer, monkeypatch: pytest.MonkeyPatch
 ) -> None:

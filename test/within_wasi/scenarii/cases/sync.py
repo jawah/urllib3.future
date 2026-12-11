@@ -261,7 +261,7 @@ class SyncWasiTests(unittest.TestCase):
                 sock.settimeout(-1)
             for level, name, value in [
                 (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),
-                (socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 30),
+                (socket.IPPROTO_TCP, getattr(socket, "TCP_KEEPIDLE"), 30),
                 (socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 5),
                 (socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 3),
             ]:
@@ -326,7 +326,7 @@ class SyncWasiTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 sock.send(b"x")
             for option in (
-                socket.TCP_KEEPIDLE,
+                getattr(socket, "TCP_KEEPIDLE"),
                 socket.TCP_KEEPINTVL,
                 socket.TCP_KEEPCNT,
             ):

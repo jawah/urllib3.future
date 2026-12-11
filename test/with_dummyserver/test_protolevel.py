@@ -1877,11 +1877,35 @@ def test_flow_control_accepts_batched_quic_input(
         pool.close()
 
 
+def test_quic_empty_datagram_in_read_ahead(
+    quic_echo_server: tuple[int, str, typing.Callable[..., None]],
+) -> None:
+    port, ca, _ = quic_echo_server
+    with HTTPSConnectionPool(
+        "localhost",
+        port,
+        ca_cert_data=ca,
+        resolver="in-memory://default?hosts=localhost:127.0.0.1",
+        disabled_svn={HttpVersion.h11, HttpVersion.h2},
+        retries=False,
+        timeout=5,
+        background_watch_delay=None,
+    ) as pool:
+        promise = pool.request("GET", "/", multiplexed=True)
+        reader = pooled_connection(pool)._dgram_read_ahead
+        reader.pending.append(b"")
+        response = pool.get_response(promise=promise)
+        assert response is not None and response.data == b"ok"
+        assert not reader.pending
+        assert pool.num_connections == 1
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux UDP GRO receive path")
 def test_quic_peek_collects_a_second_received_batch(
     quic_echo_server: tuple[int, str, typing.Callable[..., None]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from unittest.mock import Mock
     from urllib3.contrib.ssa import _gro
 
     with HTTPSConnectionPool(
@@ -1902,24 +1926,29 @@ def test_quic_peek_collects_a_second_received_batch(
         sock = conn.sock
         assert sock is not None
         receive = getattr(_gro, "sync_recv_gro")
-        batches = 0
+        first_batch_size = 0
+        delivered = Mock(wraps=conn._protocol.many_bytes_received)
 
         def next_batch(current: socket.socket, size: int) -> bytes | list[bytes]:
-            nonlocal batches
+            nonlocal first_batch_size
             data: bytes | list[bytes] = receive(current, size)
             if current is sock and data:
-                batches += 1
-                if batches == 1:
+                batch = data if isinstance(data, list) else [data]
+                if not first_batch_size:
+                    first_batch_size = len(batch)
                     # The next real packet arrives only after the first batch
                     # has been read, independently of kernel packet coalescing.
                     quic_echo_server[2]()
-                return data if isinstance(data, list) else [data]
+                    assert wait_for_read(sock, timeout=5)
+                return batch
             return data
 
         quic_echo_server[2]()
         assert wait_for_read(sock, timeout=5)
         with monkeypatch.context() as transport:
             transport.setattr(_gro, "sync_recv_gro", next_batch)
+            transport.setattr(conn._protocol, "many_bytes_received", delivered)
             assert conn.peek_and_react(expect_frame=True)
-        assert batches >= 2
+        delivered.assert_called_once()
+        assert 0 < first_batch_size < len(delivered.call_args[0][0])
         assert pool.request("GET", "/next").data == b"ok"

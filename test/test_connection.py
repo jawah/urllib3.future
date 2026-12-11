@@ -18,6 +18,7 @@ from urllib3.connection import (  # type: ignore[attr-defined]
     _url_from_connection,
     _wrap_proxy_error,
 )
+from urllib3.contrib.ssa._gro import DatagramReadAhead
 from urllib3.contrib.hface import HTTP1Protocol, HTTP2Protocol, HTTPProtocolFactory
 from urllib3.contrib.hface.protocols.http1._h11 import HTTP1ProtocolHyperImpl
 from urllib3.contrib.hface.protocols.http2._h2 import HTTP2ProtocolHyperImpl
@@ -124,6 +125,30 @@ class TestConnection:
     """
     Tests in this suite should not make any network requests or connections.
     """
+
+    def test_idle_quic_connection_drains_read_ahead_before_polling(self) -> None:
+        conn = HfaceBackend("localhost")
+        protocol = mock.Mock()
+        protocol.expect_pong.return_value = False
+        protocol.bytes_to_send.return_value = b""
+        conn._svn = HttpVersion.h3
+        conn._protocol = protocol
+        with socket.socket(type=socket.SOCK_DGRAM) as sock:
+            conn.sock = sock
+            conn._dgram_read_ahead = DatagramReadAhead(sock)
+            conn._dgram_read_ahead.pending.extend([b"one", b"two"])
+            sock.settimeout(1)
+            with mock.patch(
+                "urllib3.backend.hface.wait_for_read", return_value=False
+            ) as wait:
+                assert conn.peek_and_react()
+                wait.assert_not_called()
+                protocol.many_bytes_received.assert_called_once_with([b"one", b"two"])
+                assert not conn.peek_and_react()
+                wait.assert_called_once_with(sock, timeout=0)
+            assert sock.gettimeout() == 1
+            conn.close()
+            assert conn._dgram_read_ahead is None
 
     def test_putheader_preserves_multiple_values(self) -> None:
         conn = HTTPConnection("localhost")

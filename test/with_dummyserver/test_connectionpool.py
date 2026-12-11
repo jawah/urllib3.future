@@ -571,6 +571,7 @@ class TestConnectionPool(HTTPDummyServerTestCase):
         """Regression: ``enable_keepalive`` must not override SO_KEEPALIVE
         timers when the end user already enabled keepalive via
         ``socket_options`` (e.g. with custom TCP_KEEPIDLE)."""
+        assert hasattr(socket, "TCP_KEEPIDLE")
         sentinel_idle = 4242  # distinct from DEFAULT_KEEPALIVE_IDLE_WINDOW (60)
         # Sanity check: the value really differs from our default so that the
         # assertion below would catch an accidental override.
