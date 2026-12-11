@@ -1,3 +1,21 @@
+2.25.910 (2026-12-11)
+=====================
+
+- Fixed a QUIC timer issue in synchronous execution.
+- Faster synchronous HTTP/3 downloads on Linux. Datagrams that are already queued are now
+  read in a single ``recvmmsg`` call, and what exceeds one burst is kept for the next read.
+  The regular receive path is used wherever ``recvmmsg`` is unavailable or denied.
+- Fixed an empty UDP datagram being taken for the end of the stream on a synchronous HTTP/3
+  connection or a DNS-over-QUIC query.
+- Fixed UDP GRO parsing giving up on the segment size when only a later control message
+  was truncated.
+- Fixed the WebSocket extension (wsproto) closing with the invalid status code ``0``. It now
+  sends ``1000``, a normal closure. (#454)
+- Fixed a rare ``AttributeError`` when Happy Eyeballs discards a losing connection whose
+  socket is cleared by its own connecting thread at the same moment. (#455)
+- Fixed the idle connection watcher thread dying on ``OSError: Bad file descriptor`` when a
+  socket is closed while it is being inspected. The connection is now dropped. (#456)
+
 2.25.909 (2026-12-02)
 =====================
 
