@@ -571,6 +571,7 @@ class TestConnectionPool(HTTPDummyServerTestCase):
         """Regression: ``enable_keepalive`` must not override SO_KEEPALIVE
         timers when the end user already enabled keepalive via
         ``socket_options`` (e.g. with custom TCP_KEEPIDLE)."""
+        assert hasattr(socket, "TCP_KEEPIDLE")
         sentinel_idle = 4242  # distinct from DEFAULT_KEEPALIVE_IDLE_WINDOW (60)
         # Sanity check: the value really differs from our default so that the
         # assertion below would catch an accidental override.
@@ -800,6 +801,43 @@ class TestConnectionPool(HTTPDummyServerTestCase):
             assert r.status == 200
             assert pool.num_connections == 1
             assert pool.num_requests == 2
+
+    def test_watcher_survives_socket_closed_meanwhile(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        with HTTPConnectionPool(
+            self.host, self.port, timeout=5, background_watch_delay=None
+        ) as pool:
+            assert pool.request("GET", "/").status == 200
+            police = pool.pool
+            assert police is not None
+            conn = next(iter(police._registry.values()))
+            conn._last_used_at = time.monotonic() - 2
+            peeked = Event()
+
+            def failed_peek(expect_frame: bool = False) -> bool:
+                peeked.set()
+                raise OSError(errno.EBADF, "Bad file descriptor")
+
+            monkeypatch.setattr(conn, "peek_and_react", failed_peek)
+            watcher = Thread(
+                target=idle_conn_watch_task,
+                args=(pool,),
+                kwargs={"waiting_delay": 0.01, "keepalive_delay": None},
+            )
+            watcher.start()
+            try:
+                assert peeked.wait(5)
+                deadline = time.monotonic() + 5
+                while conn.sock is not None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                assert conn.sock is None
+                assert watcher.is_alive()
+            finally:
+                pool._background_monitoring_stop.set()
+                watcher.join(5)
+            assert not watcher.is_alive()
+            assert pool.request("GET", "/").status == 200
 
     @pytest.mark.parametrize("error", [AttributeError, ReferenceError])
     def test_watcher_returns_checkout_on_early_exit(

@@ -147,7 +147,7 @@ class WebSocketExtensionFromHTTP(ExtensionFromHTTP):
                         return
                     if not self._remote_shutdown:
                         try:
-                            data_to_send = self._protocol.send(CloseConnection(0))
+                            data_to_send = self._protocol.send(CloseConnection(1000))
                             dsa.sendall(data_to_send)
                         except (WebSocketProtocolError, OSError, AssertionError):
                             pass
@@ -342,6 +342,9 @@ class WebSocketExtensionFromHTTP(ExtensionFromHTTP):
             return None
         sock = conn.sock
         if sock is self._ready_socket:
+            return None
+        # QUIC datagrams a previous burst read ahead never show up as readable.
+        if conn._dgram_read_ahead:
             return None
         pending_sock = sock
         while isinstance(pending_sock, SSLTransport):

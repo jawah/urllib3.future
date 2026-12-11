@@ -16,6 +16,7 @@ import pytest
 from test import ImportBlocker, ModuleStash, notBrotli, notZstd, onlyBrotli, onlyZstd
 from urllib3 import ResolverDescription, add_stderr_logger, disable_warnings
 from urllib3._typing import ProxyConfig
+from urllib3.contrib.anytls import ssl as active_ssl
 from urllib3.exceptions import (
     InsecureRequestWarning,
     LocationParseError,
@@ -1367,22 +1368,22 @@ class TestUtilSSL:
     ) -> None:
         assert resolve_cert_reqs(candidate) == requirements
 
-    @pytest.mark.parametrize(
-        "candidate, version",
-        [
-            (ssl.PROTOCOL_TLSv1, ssl.PROTOCOL_TLSv1),
-            ("PROTOCOL_TLSv1", ssl.PROTOCOL_TLSv1),
-            ("TLSv1", ssl.PROTOCOL_TLSv1),
-            (ssl.PROTOCOL_SSLv23, ssl.PROTOCOL_SSLv23),
-        ],
-    )
-    def test_resolve_ssl_version(self, candidate: int | str, version: int) -> None:
-        assert resolve_ssl_version(candidate) == version
+    @pytest.mark.parametrize("protocol", ["TLS_CLIENT", "TLSv1", "SSLv23"])
+    def test_resolve_ssl_version(self, protocol: str) -> None:
+        name = f"PROTOCOL_{protocol}"
+        value = getattr(active_ssl, name, None)
+        if value is None:
+            with pytest.raises(AttributeError):
+                resolve_ssl_version(protocol)
+            return
+        assert resolve_ssl_version(value) == value
+        assert resolve_ssl_version(name) == value
+        assert resolve_ssl_version(protocol) == value
 
     @pytest.mark.parametrize(
         "candidate, version",
         [
-            (ssl.PROTOCOL_TLSv1, "TLSv1"),
+            (getattr(active_ssl, "PROTOCOL_TLSv1", None), "TLSv1"),
             ("PROTOCOL_TLSv1", "TLSv1"),
             ("TLSv1", "TLSv1"),
         ],
@@ -1391,8 +1392,10 @@ class TestUtilSSL:
         hasattr(ssl, "TLSVersion") is False, reason="test requires ssl.TLSVersion"
     )
     def test_resolve_ssl_version_mitigated(
-        self, candidate: int | str, version: str
+        self, candidate: int | str | None, version: str
     ) -> None:
+        if candidate is None:
+            pytest.skip("TLS backend has no legacy protocol constant")
         version_ = getattr(ssl.TLSVersion, version, None)
 
         if version_ is None:

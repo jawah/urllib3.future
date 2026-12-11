@@ -318,6 +318,9 @@ class FastWebSocketExtensionFromHTTP(_WebsocketsEngine, ExtensionFromHTTP):
         sock = conn.sock
         if sock is self._ready_socket:
             return None
+        # QUIC datagrams a previous burst read ahead never show up as readable.
+        if conn._dgram_read_ahead:
+            return None
         pending_sock = sock
         while isinstance(pending_sock, SSLTransport):
             if pending_sock.sslobj.pending() or pending_sock.incoming.pending:

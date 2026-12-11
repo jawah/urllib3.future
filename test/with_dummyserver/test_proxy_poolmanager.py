@@ -1012,4 +1012,13 @@ class TestHTTPSProxyVerification:
         with proxy_from_url(
             proxy_url, ca_certs=proxy.ca_certs, proxy_ssl_context=proxy_ctx
         ) as https:
-            https.request("GET", destination_url)
+            if proxy.native_rejects_common_name(proxy_ctx):
+                with pytest.raises(MaxRetryError) as exc:
+                    https.request("GET", destination_url)
+                assert isinstance(exc.value.reason, ProxyError)
+                assert isinstance(exc.value.reason.original_error, SSLError)
+                verification_error = exc.value.reason.original_error.args[0]
+                assert isinstance(verification_error, ssl.SSLCertVerificationError)
+                assert verification_error.verify_code == 62
+            else:
+                https.request("GET", destination_url)

@@ -783,6 +783,19 @@ class ServerConfig(typing.NamedTuple):
             host = f"[{host}]"
         return f"{self.scheme}://{host}:{self.port}"
 
+    def native_rejects_common_name(self, ctx: ssl.SSLContext) -> bool:
+        # OpenSSL 4.1 can reject a CN-only certificate even with CN checks enabled.
+        if not isinstance(ctx, ssl.SSLContext) or not ssl_.HAS_NEVER_CHECK_COMMON_NAME:
+            return False
+        with socket.create_connection((self.host, self.port), timeout=5) as sock:
+            try:
+                with ctx.wrap_socket(sock, server_hostname=self.host):
+                    return False
+            except ssl.SSLCertVerificationError as exc:
+                if exc.verify_code != 62:  # X509_V_ERR_HOSTNAME_MISMATCH
+                    raise
+                return True
+
 
 @pytest.fixture
 def http3_error_server(
