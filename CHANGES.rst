@@ -1,3 +1,13 @@
+2.25.911 (2026-12-14)
+=====================
+
+- Fixed unbounded memory consumption during WebSocket message decompression.
+  Each incoming message is now limited to 32 MiB after decompression, including
+  all fragments. (GHSA-7hr3-mwp8-9hgg)
+- Fixed HTTP/3 stream cancellation that could leave stale QPACK state on both
+  ends of the connection. Requires qh3 2.1.2 or newer (not enforced).
+- Faster synchronous HTTP/3 on Windows and MacOS up to 20%.
+
 2.25.910 (2026-12-11)
 =====================
 

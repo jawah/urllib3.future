@@ -140,6 +140,28 @@ def test_quic_burst_reports_socket_closed_meanwhile_as_oserror(
         assert not reader
 
 
+@pytest.mark.parametrize("timeout", [None, 0.0, 0.01])
+def test_quic_read_ahead_defers_socket_errors(
+    timeout: float | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_gro, "_batch_type", None)
+    monkeypatch.setattr(_gro, "_uses_native_receive", lambda *_: True)
+    receiver = Mock(spec=socket.socket)
+    receiver.gettimeout.return_value = timeout
+    receiver.recv.side_effect = [
+        b"first",
+        OSError(errno.EMSGSIZE, "pending UDP error"),
+        b"second",
+        ConnectionRefusedError(),
+    ]
+    reader = _gro.DatagramReadAhead(receiver)
+    read = partial(_gro.sync_recv_dgram, receiver, 65535, gro=False, read_ahead=reader)
+    assert read(burst=True) == [b"first", b"second"]
+    receiver.settimeout.assert_called_with(timeout)
+    with pytest.raises(ConnectionRefusedError):
+        read()
+
+
 def test_quic_burst_ends_when_readiness_cannot_be_checked(
     udp_pair: tuple[socket.socket, socket.socket], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -147,6 +169,7 @@ def test_quic_burst_ends_when_readiness_cannot_be_checked(
     reader = _gro.DatagramReadAhead(receiver)
     sender.send(b"first")
     # select() cannot watch a descriptor above FD_SETSIZE.
+    monkeypatch.setattr(_gro, "_uses_native_receive", lambda *_: False)
     monkeypatch.setattr(socket_wait, "wait_for_socket", None)
     monkeypatch.setattr(_gro, "wait_for_read", Mock(side_effect=ValueError))
     assert (
@@ -262,7 +285,6 @@ def test_quic_receive_size_errors_share_one_deadline(
         assert sock.gettimeout() == 1.0
 
 
-@requires_recvmmsg
 @pytest.mark.parametrize("timeout", [None, 0.0, 0.01])
 @pytest.mark.parametrize("family", [socket.AF_INET, socket.AF_INET6])
 def test_quic_receive_batch_keeps_order_and_socket_mode(
@@ -293,7 +315,8 @@ def test_quic_receive_batch_keeps_order_and_socket_mode(
             )
             actual.extend(group if isinstance(group, list) else [group])
             assert receiver.gettimeout() == timeout
-            assert os.get_blocking(receiver.fileno()) == (timeout is None)
+            if os.name == "posix":
+                assert os.get_blocking(receiver.fileno()) == (timeout is None)
         assert actual == packets
 
 

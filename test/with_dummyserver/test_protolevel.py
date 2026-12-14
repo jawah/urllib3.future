@@ -1309,6 +1309,25 @@ def test_http3_stop_sending_after_response_ended(http3_peer: HTTP3Peer) -> None:
         pool.close()
 
 
+def test_http3_close_with_fin_in_flight(http3_peer: HTTP3Peer) -> None:
+    with pool_for(http3_peer) as pool:
+        response = pool.request("GET", "/partial-response", preload_content=False)
+        assert response.read(2) == b"ab"
+        protocol = response.connection._protocol
+        stream_id = response._fp.from_promise.stream_id
+
+        # Send FIN before cancellation, but let the next request read it.
+        http3_peer.act(
+            lambda peer: peer.http.send_data(stream_id, b"cd", end_stream=True)
+        )
+        response.close()
+        assert pool.request("GET", "/next").status == 200
+        assert pool.num_connections == 1
+        assert not protocol.has_pending_event(stream_id=stream_id)
+        if hasattr(protocol._http, "cancel_stream"):
+            assert stream_id not in protocol._http._cancelled_streams
+
+
 def test_http3_discard_blocked_trailers(
     http3_peer: HTTP3Peer,
 ) -> None:
@@ -1325,8 +1344,12 @@ def test_http3_discard_blocked_trailers(
         stream = protocol._http._stream[stream_id]
         response.close()
         response = None
-        assert not stream.buffer
-        assert stream.receiving_ended and stream.sending_ended
+        if hasattr(protocol._http, "cancel_stream"):
+            assert stream_id not in protocol._http._stream
+            assert stream_id not in protocol._http._blocked_stream_map
+        else:
+            assert not stream.buffer
+            assert stream.receiving_ended and stream.sending_ended
         # Deliver the actual encoder instructions after disposing of the response.
         http3_peer.act(
             lambda peer: peer._quic.send_stream_data(

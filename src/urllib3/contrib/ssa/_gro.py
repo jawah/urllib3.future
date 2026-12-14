@@ -470,6 +470,20 @@ def sync_recv_dgram(
 
     datagrams = data if isinstance(data, list) else [data]
     try:
+        # Without recvmmsg, drain queued datagrams without polling before each recv.
+        if _batch_type is None and not gro and _uses_native_receive(sock, gro):
+            try:
+                sock.settimeout(0)
+                for _ in range(UDP_MAX_RECV_BURST - 1):
+                    try:
+                        datagrams.append(sock.recv(bufsize))
+                    except OSError as exc:
+                        if not _is_msg_too_big(exc):
+                            raise
+            finally:
+                sock.settimeout(timeout)
+            return datagrams if len(datagrams) > 1 else data
+
         poll = None
         if (
             len(datagrams) < UDP_MAX_RECV_BURST
