@@ -141,12 +141,16 @@ class TestStreamResponse(TraefikTestCase):
             if body_state == "buffered":
                 assert wire_calls == []
             elif body_state == "unfinished":
-                expected = (
-                    ("reset_stream", stream_id, 8)
-                    if version is HttpVersion.h2
-                    else ("stop_stream", stream_id, 0x10C)
-                )
-                assert wire_calls == [expected]
+                if version is HttpVersion.h2:
+                    assert wire_calls == [("reset_stream", stream_id, 8)]
+                elif hasattr(getattr(protocol, "_http"), "cancel_stream"):
+                    # qh3 also resets request bytes still queued after FIN.
+                    assert wire_calls == [
+                        ("reset_stream", stream_id, 0x10C),
+                        ("stop_stream", stream_id, 0x10C),
+                    ]
+                else:
+                    assert wire_calls == [("stop_stream", stream_id, 0x10C)]
             assert conn.sock is sock and sock.fileno() >= 0
             assert stream_id not in conn._pending_responses
             assert not protocol.has_pending_event(stream_id=stream_id)
