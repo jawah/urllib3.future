@@ -1401,8 +1401,12 @@ async def test_http3_discard_blocked_trailers(
         stream = protocol._http._stream[stream_id]
         await response.close()
         response = None
-        assert not stream.buffer
-        assert stream.receiving_ended and stream.sending_ended
+        if hasattr(protocol._http, "cancel_stream"):
+            assert stream_id not in protocol._http._stream
+            assert stream_id not in protocol._http._blocked_stream_map
+        else:
+            assert not stream.buffer
+            assert stream.receiving_ended and stream.sending_ended
         # Deliver the actual encoder instructions after disposing of the response.
         http3_peer.act(
             lambda peer: peer._quic.send_stream_data(
