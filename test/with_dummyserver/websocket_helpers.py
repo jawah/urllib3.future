@@ -48,6 +48,7 @@ class Peer:
         self.writer: asyncio.StreamWriter | None = None
         self.received: asyncio.Queue[str | bytes] = asyncio.Queue()
         self.pongs: asyncio.Queue[bytes] = asyncio.Queue()
+        self.close_code: int | None = None
         self.finished = asyncio.Event()
         self.initial_message = initial_message
         self.request_headers = b""
@@ -104,6 +105,8 @@ class Peer:
                             (wsproto.events.TextMessage, wsproto.events.BytesMessage),
                         ):
                             self.received.put_nowait(event.data)
+                        elif isinstance(event, wsproto.events.CloseConnection):
+                            self.close_code = event.code
                         elif isinstance(event, wsproto.events.Pong):
                             self.pongs.put_nowait(event.payload)
                 else:
@@ -113,6 +116,8 @@ class Peer:
                                 self.received.put_nowait(event.data.decode())
                             elif event.opcode is Opcode.BINARY:
                                 self.received.put_nowait(event.data)
+                            elif event.opcode is Opcode.CLOSE:
+                                self.close_code = self.protocol.close_rcvd.code
                             elif event.opcode is Opcode.PONG:
                                 self.pongs.put_nowait(bytes(event.data))
         except ConnectionResetError:

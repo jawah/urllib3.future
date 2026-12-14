@@ -19,6 +19,23 @@ from urllib3.contrib.webextensions.ws import WebSocketExtensionFromHTTP  # noqa:
 class TestWebSocketFragmentation:
     """Verify next_payload() correctly reassembles fragmented WebSocket messages."""
 
+    def test_deflate_without_context_takeover(self) -> None:
+        from wsproto import ConnectionType
+        from wsproto.connection import Connection
+        from wsproto.extensions import PerMessageDeflate
+        from urllib3.contrib.webextensions.ws import _BoundedDeflate
+
+        deflate = PerMessageDeflate(server_no_context_takeover=True)
+        deflate.finalize("permessage-deflate; server_no_context_takeover")
+        limit = _BoundedDeflate()
+        limit.finalize("permessage-deflate; server_no_context_takeover")
+        client = Connection(ConnectionType.CLIENT, extensions=[limit])
+        server = Connection(ConnectionType.SERVER, extensions=[deflate])
+        for _ in range(2):
+            client.receive_data(server.send(BytesMessage(data=b"hello")))
+            assert list(client.events()) == [BytesMessage(data=b"hello")]
+            assert limit.decoder is None
+
     def test_fragmented_text_message(self) -> None:
         """A text message split across 3 frames should be fully reassembled."""
         message = "A" * 300

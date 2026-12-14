@@ -220,6 +220,7 @@ async def test_fragmented_message_followed_by_another_message(
     "frame",
     [
         pytest.param(b"\x88\x02\x03\xe8", id="normal-close"),
+        pytest.param(b"\x88\x02\x03\xf1", id="peer-close-1009"),
         pytest.param(b"\x81\x01\xff", id="invalid-utf8"),
         pytest.param(b"\xc1\x01x", id="unnegotiated-rsv1"),
         pytest.param(b"\x81\x81\x00\x00\x00\x00x", id="masked-server-frame"),

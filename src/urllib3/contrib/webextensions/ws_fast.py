@@ -11,13 +11,14 @@ from contextlib import nullcontext
 from typing import cast
 
 from websockets.client import ClientProtocol
-from websockets.exceptions import WebSocketException
+from websockets.exceptions import PayloadTooBig, WebSocketException
 from websockets.extensions.permessage_deflate import ClientPerMessageDeflateFactory
 from websockets.frames import Frame, Opcode, CloseCode
 from websockets.http11 import Response
 from websockets.protocol import CLOSED, OPEN
 from websockets.uri import parse_uri
 
+from ... import _constant
 from ..._collections import HTTPHeaderDict
 from ...backend import HttpVersion
 from ...exceptions import ProtocolError, ReadTimeoutError
@@ -42,7 +43,7 @@ class _WebsocketsEngine:
         self._protocol = ClientProtocol(
             parse_uri("ws://example.com/"),
             extensions=[ClientPerMessageDeflateFactory()],
-            max_size=None,
+            max_size=_constant.WEBSOCKET_MAX_MESSAGE_SIZE,
         )
         self._request_headers: dict[str, str] | None = None
         self._events: deque[Frame] = deque()
@@ -131,6 +132,10 @@ class _WebsocketsEngine:
             self._protocol.fail(CloseCode.INVALID_DATA, "invalid UTF-8")
             self._remote_shutdown = True
             return None
+        if isinstance(self._protocol.parser_exc, PayloadTooBig):
+            self._text_parts.clear()
+            self._bytes_parts.clear()
+            raise self._protocol.parser_exc
         if self._protocol.parser_exc is not None or self._protocol.state is CLOSED:
             self._remote_shutdown = True
             return None
@@ -294,6 +299,12 @@ class FastWebSocketExtensionFromHTTP(_WebsocketsEngine, ExtensionFromHTTP):
                         if cooperative:
                             break
                 before_pick = self._before_read_pick
+        except PayloadTooBig:
+            self.close()
+            raise ProtocolError(
+                "Incoming WebSocket message exceeds the limit of "
+                f"{_constant.WEBSOCKET_MAX_MESSAGE_SIZE:,} bytes (close code 1009)."
+            ) from None
         except (socket.timeout, TimeoutError) as e:
             # Queue and socket timeouts are distinct before Python 3.10.
             pool = self._response._pool if self._response is not None else None

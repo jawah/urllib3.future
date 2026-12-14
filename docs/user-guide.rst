@@ -500,6 +500,12 @@ can raise an exception. ``next_payload()`` returns ``None`` at EOF. Servers can
 send unsolicited messages, so the first message need not echo the last payload
 you sent.
 
+Both WebSocket engines limit incoming messages to 32 MiB across all fragments,
+measured after decompression and before UTF-8 decoding. If a message exceeds
+this limit, the client closes the connection with code ``1009`` and
+``next_payload()`` raises ``urllib3.exceptions.ProtocolError``. For larger transfers,
+send the data as separate WebSocket messages.
+
 Full-duplex reads and writes
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

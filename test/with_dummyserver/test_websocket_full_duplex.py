@@ -11,6 +11,7 @@ import pytest
 
 from test.with_dummyserver.conftest import HTTP3Peer
 from test.with_dummyserver.websocket_helpers import (
+    _connection,
     held_websocket_connection,
     observe_wait,
     observe_websocket_borrows,
@@ -248,6 +249,7 @@ async def test_fragmented_message_followed_by_another_message(
     "frame",
     [
         pytest.param(b"\x88\x02\x03\xe8", id="normal-close"),
+        pytest.param(b"\x88\x02\x03\xf1", id="peer-close-1009"),
         pytest.param(b"\x81\x01\xff", id="invalid-utf8"),
         pytest.param(b"\xc1\x01x", id="unnegotiated-rsv1"),
         pytest.param(b"\x81\x81\x00\x00\x00\x00x", id="masked-server-frame"),
@@ -620,6 +622,49 @@ async def test_negotiated_compression_and_fragmented_messages(
             assert await call(ws.next_payload) == "next"
         await call(ws.send_payload, "client message")
         assert await asyncio.wait_for(peer.received.get(), 5) == "client message"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("implementation", ["wsproto", "fast"])
+@pytest.mark.parametrize("compression", [False, True])
+@pytest.mark.parametrize("message", ["é" * 32, b"x" * 64], ids=["text", "binary"])
+async def test_websocket_message_limit(
+    asynchronous: bool,
+    implementation: str,
+    compression: bool,
+    message: str | bytes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("websockets" if implementation == "fast" else "wsproto")
+    monkeypatch.setattr("urllib3._constant.WEBSOCKET_MAX_MESSAGE_SIZE", 64)
+
+    async with _connection(
+        asynchronous,
+        False,
+        timeout=5,
+        implementation=implementation,
+        compression=compression,
+    ) as (ws, peer, call, _):
+        assert peer.writer is not None
+        if compression:
+            # Compression is optional per message, even after negotiation.
+            peer.writer.write(b"\x82\x40" + b"x" * 64)
+            assert await call(ws.next_payload) == b"x" * 64
+        mid = len(message) // 4
+        peer.send(message[:mid], message_finished=False)
+        peer.writer.write(b"\x89\x01p")  # Ping between fragments.
+        peer.send(message[mid:])
+        assert await call(ws.next_payload) == message
+        assert await asyncio.wait_for(peer.pongs.get(), 5) == b"p"
+        oversized = message + "!" if isinstance(message, str) else message + b"!"
+        peer.send(oversized[:mid], message_finished=False)
+        peer.send(oversized[mid:])
+        with pytest.raises(ProtocolError, match=r"WebSocket message.*64 bytes.*1009"):
+            await call(ws.next_payload)
+        assert ws.closed
+        await asyncio.wait_for(peer.finished.wait(), 5)
+        assert peer.close_code == 1009
 
 
 @pytest.mark.asyncio
