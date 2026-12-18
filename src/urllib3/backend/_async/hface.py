@@ -460,7 +460,10 @@ class AsyncHfaceBackend(AsyncBaseBackend):
                 if protocol != svc:
                     continue
 
-                server, port = alt_authority.split(":")
+                try:
+                    server, port = alt_authority.split(":")
+                except ValueError:  # malformed alt-authority, e.g. no or several ':'
+                    continue
 
                 # Security: We don't accept Alt-Svc with switching Host
                 # It's up to consideration, can be a security risk.
