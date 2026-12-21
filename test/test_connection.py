@@ -127,6 +127,15 @@ class TestConnection:
     Tests in this suite should not make any network requests or connections.
     """
 
+    def test_unix_peer_is_not_an_ip_destination(self) -> None:
+        conn = HTTPConnection("localhost")
+        sock = mock.Mock(spec=socket.socket, type=socket.SOCK_STREAM)
+        sock.getpeername.return_value = "/tmp/app.sock"
+        conn.sock = sock
+        conn._post_conn()
+        assert conn.conn_info is not None
+        assert conn.conn_info.destination_address is None
+
     def test_idle_quic_connection_drains_read_ahead_before_polling(self) -> None:
         conn = HfaceBackend("localhost")
         protocol = mock.Mock()

@@ -682,7 +682,9 @@ class HfaceBackend(BaseBackend):
             if self.conn_info.destination_address is None and hasattr(
                 self.sock, "getpeername"
             ):
-                self.conn_info.destination_address = self.sock.getpeername()[:2]
+                peer = self.sock.getpeername()
+                if isinstance(peer, tuple):
+                    self.conn_info.destination_address = peer[:2]
 
         # fallback to http/1.1 or http/2 with prior knowledge!
         if self._protocol is None or self._svn == HttpVersion.h11:
