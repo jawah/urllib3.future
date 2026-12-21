@@ -3,10 +3,10 @@ from __future__ import annotations
 import typing
 from contextlib import asynccontextmanager
 
-from ...exceptions import IncompleteRead
+from ...exceptions import IncompleteRead, ProtocolError
 from ..._collections import HTTPHeaderDict
 from ...contrib.ssa import AsyncSocket, SSLAsyncSocket
-from .._base import BaseBackend, ResponsePromise
+from .._base import BaseBackend, ResponsePromise, _reconcile_content_length
 
 try:
     from jh2._hazmat import _BytesQueueBuffer as BytesQueueBuffer  # type: ignore[import-untyped]
@@ -54,7 +54,7 @@ class AsyncDirectStreamAccess:
     def readable(self) -> bool:  # Defensive: incidental http.client compatibility.
         return self._read is not None
 
-    def writable(self) -> bool:  # Defensive: incidental http.client compatibility.
+    def writable(self) -> bool:
         return self._write is not None
 
     def seekable(self) -> bool:  # Defensive: incidental http.client compatibility.
@@ -83,12 +83,17 @@ class AsyncDirectStreamAccess:
         # Only hit the wire when we have nothing buffered to satisfy the
         # caller; otherwise serve leftover frames first.
         if not self._eot and not self._buffer:
-            chunks, self._eot, trailers = await self._read(
-                __bufsize,
-                self._stream_id,
-                __bufsize is not None,
-                False,
-            )
+            try:
+                chunks, self._eot, trailers = await self._read(
+                    __bufsize,
+                    self._stream_id,
+                    __bufsize is not None,
+                    False,
+                )
+            except ProtocolError:
+                # A reset closes both directions. Cleanup must not send a FIN.
+                self._write = None
+                raise
             # An unbounded extension read can return a single protocol chunk
             # directly; there are no leftovers to enqueue.
             if __bufsize is None and len(chunks) == 1 and isinstance(chunks[0], bytes):
@@ -117,7 +122,11 @@ class AsyncDirectStreamAccess:
         if self._write is None:
             raise OSError("stream write not permitted")
 
-        await self._write(__data, self._stream_id, False)
+        try:
+            await self._write(__data, self._stream_id, False)
+        except ProtocolError:
+            self._write = None
+            raise
 
     async def write(
         self, __data: bytes
@@ -138,12 +147,14 @@ class AsyncDirectStreamAccess:
         await self._write(__data, self._stream_id, __close_stream)
 
     async def close(self) -> None:
-        if self._write is not None:
-            await self._write(b"", self._stream_id, True)
-            self._write = None
-        if self._read is not None:
-            await self._read(None, self._stream_id, False, True)
-            self._read = None
+        write, read = self._write, self._read
+        self._write = self._read = None
+        try:
+            if write is not None:
+                await write(b"", self._stream_id, True)
+        finally:
+            if read is not None:
+                await read(None, self._stream_id, False, True)
 
 
 class AsyncLowLevelResponse:
@@ -209,7 +220,11 @@ class AsyncLowLevelResponse:
 
         if not self.chunked:
             content_length = self.msg.get("content-length")
-            self.length = int(content_length) if content_length else None
+            if content_length is not None:
+                try:
+                    self.length = int(content_length)
+                except ValueError:
+                    self.length = _reconcile_content_length(content_length)
 
         #: not part of http.client but useful to track (raw) download speeds!
         self.data_in_count = 0

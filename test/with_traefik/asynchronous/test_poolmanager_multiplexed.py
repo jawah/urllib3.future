@@ -585,12 +585,12 @@ class TestPoolManagerMultiplexed(TraefikTestCase):
 
             assert incr > 0
 
+    @pytest.mark.parametrize("explicit_promise", [False, True])
     async def test_multiplexed_retry_exhausted_returns_response_when_not_raising(
         self,
+        explicit_promise: bool,
     ) -> None:
-        """Async mirror covering ``src/urllib3/_async/poolmanager.py`` retry-
-        from-promise branch in ``AsyncPoolManager.get_response``.
-        """
+        """One retry should preserve caller metadata and return the last 503."""
         async with AsyncPoolManager(
             ca_certs=self.ca_authority,
             resolver=self.test_resolver_raw,
@@ -606,9 +606,17 @@ class TestPoolManagerMultiplexed(TraefikTestCase):
             )
             assert isinstance(promise, ResponsePromise)
 
-            response = await pool.get_response(promise=promise)
+            promise.set_parameter("request_id", "original")
+            response = await pool.get_response(
+                promise=promise if explicit_promise else None
+            )
             assert response is not None
             assert response.status == 503
+            origin = getattr(response._fp, "from_promise", None)
+            assert isinstance(origin, ResponsePromise)
+            assert origin.get_parameter("request_id") == "original"
+            connection_pool = await pool.connection_from_url(self.https_url)
+            assert connection_pool.num_requests == 2
 
     async def test_multiplexed_retry_exhausted_raises_when_configured(
         self,

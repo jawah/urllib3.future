@@ -941,6 +941,10 @@ class HTTPConnectionPool(ConnectionPool, RequestMethods):
                     conn.timeout = typing.cast(
                         typing.Optional[float], promise.get_parameter("read_timeout")
                     )
+                else:
+                    # Any stream can deliver headers, but none should wait past
+                    # the shortest pending read timeout on this connection.
+                    conn.timeout = conn._pending_read_timeout
                 try:
                     response = conn.getresponse(promise=promise, police_officer=police)
                 except (BaseSSLError, OSError) as e:
@@ -997,6 +1001,9 @@ class HTTPConnectionPool(ConnectionPool, RequestMethods):
                 retries = retries.increment(
                     method, url, error=new_e, _pool=self, _stacktrace=sys.exc_info()[2]
                 )
+                # Waiting again cannot recover a stream reset by the peer.
+                if promise.get_parameter("police_officer") is None:
+                    raise new_e
                 # Carry the remaining budget into the next response wait.
                 promise.set_parameter("retries", retries)
                 retries.sleep()
@@ -1196,7 +1203,7 @@ class HTTPConnectionPool(ConnectionPool, RequestMethods):
                 assert_same_host=assert_same_host,
                 timeout=timeout,
                 pool_timeout=pool_timeout,
-                release_conn=False,
+                release_conn=True,
                 chunked=chunked,
                 body_pos=body_pos,
                 preload_content=preload_content,
@@ -1205,6 +1212,10 @@ class HTTPConnectionPool(ConnectionPool, RequestMethods):
                 extension=from_promise.get_parameter("extension"),
                 **response_kw,
             )
+
+            # Keep caller metadata without overwriting the new stream's retry budget.
+            for key, value in from_promise._parameters.items():
+                new_promise._parameters.setdefault(key, value)
 
             return self.get_response(promise=new_promise if promise else None)
 
@@ -1854,14 +1865,6 @@ class HTTPConnectionPool(ConnectionPool, RequestMethods):
             self.proxy, self.proxy_config, destination_scheme
         )
 
-        # Merge the proxy headers. Only done when not using HTTP CONNECT. We
-        # have to copy the headers dict so we can safely change it without those
-        # changes being reflected in anyone else's copy.
-        if not http_tunnel_required:
-            # Mapping implementations need not provide dict.copy().
-            headers = headers.copy() if hasattr(headers, "copy") else dict(headers)
-            headers.update(self.proxy_headers)
-
         # Must keep the exception bound to a separate variable or else Python 3
         # complains about UnboundLocalError.
         err = None
@@ -1901,13 +1904,22 @@ class HTTPConnectionPool(ConnectionPool, RequestMethods):
             # mess.
             response_conn = conn if not release_conn else None
 
+            # A redirect can reuse a tunnel. Only a forwarding connection
+            # gets proxy headers, and only for this request.
+            outgoing_headers = headers
+            if self.proxy is not None and conn.proxy_is_forwarding:
+                outgoing_headers = (
+                    headers.copy() if hasattr(headers, "copy") else dict(headers)
+                )
+                outgoing_headers.update(self.proxy_headers)
+
             # Make the request on the HTTPConnection object
             response = self._make_request(  # type: ignore[call-overload,misc]
                 conn,
                 method,
                 url,
                 body=body,
-                headers=headers,
+                headers=outgoing_headers,
                 retries=retries,
                 timeout=timeout_obj,
                 chunked=chunked,

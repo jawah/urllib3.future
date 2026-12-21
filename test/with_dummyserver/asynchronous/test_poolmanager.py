@@ -6,6 +6,7 @@ import gzip
 import socket
 import weakref
 import typing
+from types import SimpleNamespace
 
 from test import LONG_TIMEOUT
 from test.traffic_police_helpers import ObservedAsyncPolice
@@ -281,6 +282,24 @@ class TestAsyncPoolManager(HTTPDummyServerTestCase):
 
             assert r.status == 200
             assert await r.data == b"Dummy server!"
+
+    async def test_redirect_after(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        delays: list[float] = []
+
+        async def sleep(seconds: float) -> None:
+            delays.append(seconds)
+
+        monkeypatch.setattr("urllib3.util.retry.asyncio", SimpleNamespace(sleep=sleep))
+        async with AsyncPoolManager() as manager:
+            response = await manager.request(
+                "GET",
+                f"{self.base_url}/redirect_after",
+                retries=Retry(cache_response_body=True),
+                preload_content=False,
+            )
+            assert response.status == 200
+            assert delays == [1]
+            await response.close()
 
     async def test_redirect_to_relative_url(self) -> None:
         async with AsyncPoolManager() as http:

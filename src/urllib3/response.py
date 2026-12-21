@@ -224,16 +224,13 @@ class GzipDecoder(ContentDecoder):
             self._unconsumed_tail = data = (
                 self._obj.unconsumed_tail or self._obj.unused_data
             )
-            if max_length > 0 and len(ret) >= max_length:
-                break
-
-            if not data:
-                return ret if isinstance(ret, bytes) else bytes(ret)
-            # When the end of a gzip member is reached, a new decompressor
-            # must be created for unused (possibly future) data.
-            if self._obj.eof:
+            # Switch members before returning even when the output limit is exact.
+            if data and self._obj.eof:
                 self._state = GzipDecoderState.OTHER_MEMBERS
                 self._obj = zlib.decompressobj(16 + zlib.MAX_WBITS)
+
+            if not data or (max_length > 0 and len(ret) >= max_length):
+                break
 
         return ret if isinstance(ret, bytes) else bytes(ret)
 
@@ -794,11 +791,6 @@ class HTTPResponse(io.IOBase):
         Decode the data passed in and potentially flush the decoder.
         """
         if not decode_content:
-            if self._has_decoded_content:
-                raise RuntimeError(
-                    "Calling read(decode_content=False) is not supported after "
-                    "read(decode_content=True) was called."
-                )
             return data
 
         if max_length is None or flush_decoder:
@@ -826,7 +818,9 @@ class HTTPResponse(io.IOBase):
         being used.
         """
         if self._decoder:
-            return self._decoder.decompress(b"") + self._decoder.flush()
+            data = self._decoder.decompress(b"") + self._decoder.flush()
+            self._decoder = None
+            return data
         return b""
 
     # Compatibility methods for `io` module
@@ -1188,6 +1182,11 @@ class HTTPResponse(io.IOBase):
             self._init_decoder()
             if decode_content is None:
                 decode_content = self.decode_content
+            if not decode_content and self._has_decoded_content:
+                raise RuntimeError(
+                    "Calling read(decode_content=False) is not supported after "
+                    "read(decode_content=True) was called."
+                )
 
             if amt is not None:
                 cache_content = False
@@ -1263,13 +1262,9 @@ class HTTPResponse(io.IOBase):
                 self._uncached_read_occurred = True
 
             if amt and amt < 0:
-                amt = len(data)
+                amt = len(data) or None
 
-            flush_decoder = False
-            if amt is None:
-                flush_decoder = True
-            elif amt != 0 and not data:
-                flush_decoder = True
+            flush_decoder = amt is None or not data
 
             decoder = self._decoder
             if not self._decoded_buffer:
@@ -1281,7 +1276,7 @@ class HTTPResponse(io.IOBase):
                 ):
                     return data
 
-                if not data and (decoder is None or not decoder.has_unconsumed_tail):
+                if not data and (decoder is None or not self._has_decoded_content):
                     return data
 
             if amt is None:
@@ -1294,11 +1289,6 @@ class HTTPResponse(io.IOBase):
             else:
                 # do not waste memory on buffer when not decoding
                 if not decode_content:
-                    if self._has_decoded_content:
-                        raise RuntimeError(
-                            "Calling read(decode_content=False) is not supported after "
-                            "read(decode_content=True) was called."
-                        )
                     return data
 
                 decoded_data = self._decode(
@@ -1323,7 +1313,7 @@ class HTTPResponse(io.IOBase):
                     decoded_data = self._decode(
                         data,
                         decode_content,
-                        flush_decoder,
+                        flush_decoder=not data,
                         max_length=amt - len(self._decoded_buffer),
                     )
                     self._decoded_buffer.put(decoded_data)
@@ -1407,7 +1397,8 @@ class HTTPResponse(io.IOBase):
         while (
             not is_fp_closed(fp)
             or self._decoded_buffer
-            or (self._decoder and self._decoder.has_unconsumed_tail)
+            # The last nonempty read may have closed the transport before flush.
+            or (self._decoder and self._has_decoded_content)
         ):
             size = self._stream_block_size(native, amt, decode_content)
             error = None

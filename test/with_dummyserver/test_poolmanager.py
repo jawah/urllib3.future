@@ -4,6 +4,7 @@ import gzip
 import socket
 from concurrent.futures import ThreadPoolExecutor
 import typing
+from types import SimpleNamespace
 
 from test import LONG_TIMEOUT
 from test.traffic_police_helpers import ObservedPolice
@@ -215,6 +216,24 @@ class TestPoolManager(HTTPDummyServerTestCase):
 
             assert r.status == 200
             assert r.data == b"Dummy server!"
+
+    def test_redirect_after(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        delays: list[float] = []
+
+        def sleep(seconds: float) -> None:
+            delays.append(seconds)
+
+        monkeypatch.setattr("urllib3.util.retry.time", SimpleNamespace(sleep=sleep))
+        with PoolManager() as manager:
+            response = manager.request(
+                "GET",
+                f"{self.base_url}/redirect_after",
+                retries=Retry(cache_response_body=True),
+                preload_content=False,
+            )
+            assert response.status == 200
+            assert delays == [1]
+            response.close()
 
     def test_redirect_to_relative_url(self) -> None:
         with PoolManager() as http:

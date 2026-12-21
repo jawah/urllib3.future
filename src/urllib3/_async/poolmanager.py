@@ -504,17 +504,8 @@ class AsyncPoolManager(AsyncRequestMethods):
         if response is None:
             return None
 
-        from_promise = None
-
-        if promise:
-            from_promise = promise
-        else:
-            if (
-                response._fp
-                and hasattr(response._fp, "from_promise")
-                and response._fp.from_promise
-            ):
-                from_promise = response._fp.from_promise
+        # A retry may have fulfilled the request on a different stream.
+        from_promise = getattr(response._fp, "from_promise", None) or promise
 
         if from_promise is None:  # Defensive: pool attaches promise metadata.
             raise ValueError(
@@ -689,7 +680,7 @@ class AsyncPoolManager(AsyncRequestMethods):
                 assert_same_host=assert_same_host,
                 timeout=timeout,
                 pool_timeout=pool_timeout,
-                release_conn=False,
+                release_conn=True,
                 chunked=chunked,
                 body_pos=body_pos,
                 preload_content=preload_content,
@@ -867,7 +858,10 @@ class AsyncPoolManager(AsyncRequestMethods):
 
         log.info("Redirecting %s -> %s", url, redirect_location)
 
+        if retries.cache_response_body and response._body is None:
+            await response.read(cache_content=True)
         await response.drain_conn()
+        await retries.async_sleep_for_retry(response)
         return await self.urlopen(method, redirect_location, **kw)  # type: ignore[no-any-return]
 
     def __repr__(self) -> str:

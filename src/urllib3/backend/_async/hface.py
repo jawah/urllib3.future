@@ -634,7 +634,9 @@ class AsyncHfaceBackend(AsyncBaseBackend):
             if self.conn_info.destination_address is None and hasattr(
                 self.sock, "getpeername"
             ):
-                self.conn_info.destination_address = self.sock.getpeername()[:2]
+                peer = self.sock.getpeername()
+                if isinstance(peer, tuple):
+                    self.conn_info.destination_address = peer[:2]
 
         # fallback to http/1.1
         if self._protocol is None or self._svn == HttpVersion.h11:
@@ -1112,16 +1114,13 @@ class AsyncHfaceBackend(AsyncBaseBackend):
                     # while we could retry this, we should not as some servers can have tricky edge cases
                     # where a request could actually be executed without you knowing so.
                     # see https://github.com/jawah/urllib3.future/issues/280 for the rationale behind this change.
+                    expecting_headers = event_type is HeadersReceived or (
+                        isinstance(event_type, tuple) and HeadersReceived in event_type
+                    )
                     if (
                         reach_socket
                         and data_in == b""
-                        and (
-                            (
-                                isinstance(event_type, tuple)
-                                and HeadersReceived in event_type
-                            )
-                            or (event_type is HeadersReceived)
-                        )
+                        and expecting_headers
                         and not any(isinstance(e, HeadersReceived) for e in events)
                     ):
                         # Let downstream retry handlers recognize the remote close.
@@ -1130,8 +1129,10 @@ class AsyncHfaceBackend(AsyncBaseBackend):
 
                     if event.is_tls_error:
                         raise SSLError(event.message)
+                    # h11 also calls a chunk size line a "chunk header".
                     if (
-                        event.error_code == 400
+                        expecting_headers
+                        and event.error_code == 400
                         and event.message
                         and "header" in event.message
                     ):
@@ -1163,6 +1164,7 @@ class AsyncHfaceBackend(AsyncBaseBackend):
 
                     raise ProtocolError(event.message)
                 elif stream_related_event and isinstance(event, StreamResetReceived):
+                    self._discard_reset_promise(event.stream_id)
                     # we want to catch MUST_USE_HTTP_1_1 or H3_VERSION_FALLBACK
                     # HTTP/2 https://www.rfc-editor.org/rfc/rfc9113.html#name-error-codes
                     # HTTP/3 https://www.iana.org/assignments/http3-parameters/http3-parameters.xhtml#http3-parameters-error-codes
@@ -1504,10 +1506,18 @@ class AsyncHfaceBackend(AsyncBaseBackend):
                     break
                 await self.sock.sendall(data_out)  # type: ignore[union-attr]
 
-        while (
-            self._protocol.should_wait_remote_flow_control(__stream_id, len(__buf))
-            is True
-        ):
+        while True:
+            try:
+                wait_for_credit = self._protocol.should_wait_remote_flow_control(
+                    __stream_id, len(__buf)
+                )
+            except self._protocol.exceptions() as exc:
+                raise ProtocolError(
+                    f"Failed to check flow control for stream {__stream_id}"
+                ) from exc
+            if wait_for_credit is not True:
+                break
+
             next_timer = self._protocol.next_timer() if _has_next_timer else None  # type: ignore[union-attr]
             sub = AsyncSubTimeout(self.sock, next_timer, send_pending)
             async with sub:

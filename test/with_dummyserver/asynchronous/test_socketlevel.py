@@ -55,6 +55,45 @@ from urllib3.util.retry import Retry
 
 @pytest.mark.asyncio
 class TestSSL(SocketDummyServerTestCase):
+    @pytest.mark.parametrize("timeout", [None, 5])
+    @pytest.mark.parametrize(
+        "body",
+        [
+            b"Connection: close\r\n\r\nabc",
+            b"Content-Length: 9\r\n\r\nabc",
+            b"Transfer-Encoding: chunked\r\n\r\n9\r\nabc",
+        ],
+    )
+    async def test_tls_error_after_partial_body(
+        self, timeout: int | None, body: bytes
+    ) -> None:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(DEFAULT_CERTS["certfile"], DEFAULT_CERTS["keyfile"])
+        ready = Event()
+        done = Event()
+
+        def socket_handler(listener: socket.socket) -> None:
+            with context.wrap_socket(listener.accept()[0], server_side=True) as tls:
+                consume_socket(tls)
+                tls.sendall(b"HTTP/1.1 200 OK\r\n" + body)
+                if ready.wait(5):
+                    with socket.socket(fileno=tls.detach()) as tcp:
+                        tcp.sendall(b"not a TLS record")
+                        done.wait(5)
+
+        self._start_server(socket_handler)
+        async with AsyncHTTPSConnectionPool(
+            self.host, self.port, ca_certs=DEFAULT_CA, retries=False, timeout=timeout
+        ) as pool:
+            response = await pool.request("GET", "/", preload_content=False)
+            try:
+                assert await response.read(3) == b"abc"
+                ready.set()
+                with pytest.raises(SSLError):
+                    await response.read()
+            finally:
+                done.set()
+
     @pytest.mark.parametrize(
         "content_length,preload_content,read_amt",
         [
@@ -1123,13 +1162,13 @@ class TestRemoteClosedWithoutResponse(SocketDummyServerTestCase):
                 assert reason in message
 
     @pytest.mark.parametrize(
-        "error_code, multiplexed",
-        [(0xD, False), (0x8, False), (0x8, True)],
+        "error_code, collect",
+        [(0xD, None), (0x8, None), (0x8, "any"), (0x8, "promise")],
     )
     async def test_http2_peer_reset(
         self,
         error_code: int,
-        multiplexed: bool,
+        collect: str | None,
     ) -> None:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(DEFAULT_CERTS["certfile"], DEFAULT_CERTS["keyfile"])
@@ -1159,15 +1198,24 @@ class TestRemoteClosedWithoutResponse(SocketDummyServerTestCase):
             ca_certs=DEFAULT_CA,
             timeout=5,
             disabled_svn={HttpVersion.h11, HttpVersion.h3},
-            retries=False,
+            retries=1 if collect == "promise" else False,
         ) as pool:
-            with pytest.raises(ProtocolError, match="reset by remote peer"):
-                if multiplexed:
-                    result = await pool.urlopen("GET", "/", multiplexed=True)
-                    assert isinstance(result, ResponsePromise)
-                    await pool.get_response()
-                else:
+            if collect is None:
+                with pytest.raises(ProtocolError, match="reset by remote peer"):
                     await pool.urlopen("GET", "/")
+                return
+
+            promise = await pool.urlopen("GET", "/", multiplexed=True)
+            assert isinstance(promise, ResponsePromise)
+            sock = promise._conn.sock
+            assert sock is not None
+            with pytest.raises(ProtocolError, match="reset by remote peer"):
+                await pool.get_response(
+                    promise=promise if collect == "promise" else None
+                )
+            assert promise._conn.is_idle
+            assert pool.pool is not None and not pool.pool._has_pending_promises
+        assert sock.fileno() == -1
 
     @pytest.mark.parametrize("through_manager", [False, True])
     @pytest.mark.parametrize("by_promise", [False, True])
@@ -1429,7 +1477,21 @@ class TestRemoteClosedWithoutResponse(SocketDummyServerTestCase):
 
 @pytest.mark.asyncio
 class TestInvalidHTTPResponse(SocketDummyServerTestCase):
-    """Async mirror covering the malformed-header path."""
+    async def test_invalid_chunk_size_is_body_error(self) -> None:
+        def socket_handler(listener: socket.socket) -> None:
+            with listener.accept()[0] as sock:
+                consume_socket(sock)
+                sock.sendall(
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                    b"3\r\nabc\r\nxx\r\n"
+                )
+
+        self._start_server(socket_handler)
+        async with AsyncHTTPConnectionPool(self.host, self.port, retries=False) as pool:
+            response = await pool.request("GET", "/", preload_content=False)
+            assert await response.read(3) == b"abc"
+            with pytest.raises(ProtocolError, match="chunk"):
+                await response.read()
 
     async def test_garbage_header_separator_raises_invalid_header(self) -> None:
         def socket_handler(listener: socket.socket) -> None:
@@ -1444,7 +1506,7 @@ class TestInvalidHTTPResponse(SocketDummyServerTestCase):
 
         self._start_server(socket_handler)
         async with AsyncHTTPConnectionPool(self.host, self.port, retries=False) as pool:
-            with pytest.raises((InvalidHeader, ProtocolError)):
+            with pytest.raises(InvalidHeader):
                 await pool.request("GET", "/")
 
 

@@ -404,6 +404,27 @@ class TestHTTPProxyManager(HTTPDummyProxyTestCase):
                 assert header not in data
                 assert header.title() not in data
 
+    @pytest.mark.parametrize("https_proxy", [False, True])
+    def test_redirect_keeps_proxy_headers_out_of_tunnel(
+        self, https_proxy: bool
+    ) -> None:
+        proxy = self.https_proxy_url if https_proxy else self.proxy_url
+        with proxy_from_url(
+            proxy, ca_certs=DEFAULT_CA, proxy_headers={"X-Proxy-Only": "yes"}
+        ) as manager:
+            pool = manager.connection_from_url(self.https_url)
+            target = f"http://{self.https_host}:{self.https_port}/headers"
+            response = pool.urlopen(
+                "GET",
+                f"{self.https_url}/redirect?target={target}",
+                assert_same_host=False,
+                retries=1,
+            )
+            assert response.status == 200
+            assert pool.num_connections == 1
+            headers = response.json()
+            assert "x-proxy-only" not in {key.lower() for key in headers}
+
     def test_cross_protocol_redirect(self) -> None:
         with proxy_from_url(self.proxy_url, ca_certs=DEFAULT_CA) as http:
             cross_protocol_location = f"{self.https_url}/echo?a=b"

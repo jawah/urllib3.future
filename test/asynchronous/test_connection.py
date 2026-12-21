@@ -15,6 +15,16 @@ from urllib3.backend._async.hface import AsyncHfaceBackend
 
 class TestConnection:
     @pytest.mark.asyncio
+    async def test_unix_peer_is_not_an_ip_destination(self) -> None:
+        conn = AsyncHTTPConnection("localhost")
+        sock = mock.Mock(spec=socket.socket, type=socket.SOCK_STREAM)
+        sock.getpeername.return_value = "/tmp/app.sock"
+        conn.sock = sock
+        await conn._post_conn()
+        assert conn.conn_info is not None
+        assert conn.conn_info.destination_address is None
+
+    @pytest.mark.asyncio
     async def test_putheader_preserves_multiple_values(self) -> None:
         from urllib3.contrib.hface.protocols.http1._h11 import HTTP1ProtocolHyperImpl
 

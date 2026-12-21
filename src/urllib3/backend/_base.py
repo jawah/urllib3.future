@@ -14,7 +14,7 @@ if typing.TYPE_CHECKING:
     from .._typing import _TYPE_SOCKET_OPTIONS
     from ._async import AsyncLowLevelResponse
 
-from ..exceptions import IncompleteRead
+from ..exceptions import IncompleteRead, InvalidHeader, ProtocolError
 from .._collections import HTTPHeaderDict
 from .._constant import (
     DEFAULT_BLOCKSIZE,
@@ -160,7 +160,7 @@ class DirectStreamAccess:
     def readable(self) -> bool:  # Defensive: incidental http.client compatibility.
         return self._read is not None
 
-    def writable(self) -> bool:  # Defensive: incidental http.client compatibility.
+    def writable(self) -> bool:
         return self._write is not None
 
     def seekable(self) -> bool:  # Defensive: incidental http.client compatibility.
@@ -189,7 +189,12 @@ class DirectStreamAccess:
         # Only hit the wire when we have nothing buffered to satisfy the
         # caller; otherwise serve leftover frames first.
         if not self._eot and len(self._buffer) == 0:
-            chunks, self._eot, trailers = self._read(__bufsize, False)
+            try:
+                chunks, self._eot, trailers = self._read(__bufsize, False)
+            except ProtocolError:
+                # A reset closes both directions. Cleanup must not send a FIN.
+                self._write = None
+                raise
             # An unbounded extension read can return a single protocol chunk
             # directly; there are no leftovers to enqueue.
             if __bufsize is None and len(chunks) == 1 and isinstance(chunks[0], bytes):
@@ -221,7 +226,11 @@ class DirectStreamAccess:
         if self._write is None:
             raise OSError("stream write not permitted")
 
-        self._write(__data, False)
+        try:
+            self._write(__data, False)
+        except ProtocolError:
+            self._write = None
+            raise
 
     def write(
         self, __data: bytes
@@ -242,12 +251,26 @@ class DirectStreamAccess:
         self._write(__data, __close_stream)
 
     def close(self) -> None:
-        if self._write is not None:
-            self._write(b"", True)
-            self._write = None
-        if self._read is not None:
-            self._read(None, True)
-            self._read = None
+        write, read = self._write, self._read
+        self._write = self._read = None
+        try:
+            if write is not None:
+                write(b"", True)
+        finally:
+            if read is not None:
+                read(None, True)
+
+
+def _reconcile_content_length(value: str) -> int:
+    # RFC 9110 §8.6 permits identical, comma-separated decimal lengths.
+    fields = [field.strip(" \t") for field in value.split(",")]
+    if len(fields) > 1 and all(f.isascii() and f.isdecimal() for f in fields):
+        try:
+            (length,) = {int(f) for f in fields}
+            return length
+        except ValueError:
+            pass
+    raise InvalidHeader(f"Invalid Content-Length: {value}")
 
 
 class LowLevelResponse:
@@ -308,7 +331,11 @@ class LowLevelResponse:
 
         if not self.chunked:
             content_length = self.msg.get("content-length")
-            self.length = int(content_length) if content_length else None
+            if content_length is not None:
+                try:
+                    self.length = int(content_length)
+                except ValueError:
+                    self.length = _reconcile_content_length(content_length)
 
         #: not part of http.client but useful to track (raw) download speeds!
         self.data_in_count = 0
@@ -647,6 +674,21 @@ class BaseBackend:
 
     def __contains__(self, item: ResponsePromise) -> bool:
         return item.uid in self._promises
+
+    def _discard_reset_promise(self, stream_id: int) -> None:
+        # A reset before response headers leaves no response to collect.
+        promise = self._promises_per_stream.pop(stream_id, None)
+        if promise is not None:
+            del self._promises[promise.uid]
+            police = promise.get_parameter("police_officer")
+            if police is not None:
+                police.forget(promise)
+                promise.set_parameter("police_officer", None)
+
+    @property
+    def _pending_read_timeout(self) -> float | None:
+        timeouts = (p.get_parameter("read_timeout") for p in self._promises.values())
+        return min((t for t in timeouts if t is not None), default=None)
 
     @property
     def _fast_recv_mode(self) -> bool:

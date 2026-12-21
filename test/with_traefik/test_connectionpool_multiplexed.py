@@ -65,6 +65,74 @@ class TestConnectionPoolMultiplexed(TraefikTestCase):
             )
             assert headers["Authorization"] == "Bearer secret"
 
+    def test_status_retry_without_explicit_promise(self) -> None:
+        with HTTPSConnectionPool(
+            self.host,
+            self.https_port,
+            ca_certs=self.ca_authority,
+            resolver=self.test_resolver,
+            disabled_svn={HttpVersion.h11, HttpVersion.h3},
+            maxsize=1,
+            timeout=5,
+        ) as pool:
+            promise = pool.urlopen(
+                "GET",
+                "/status/503",
+                retries=Retry(total=1, status_forcelist=[503]),
+                multiplexed=True,
+            )
+            assert isinstance(promise, ResponsePromise)
+            with pytest.raises(MaxRetryError, match="503"):
+                pool.get_response()
+
+            response = pool.urlopen("GET", "/get")
+            assert response.status == 200
+            assert pool.num_connections == 1
+
+    def test_read_timeout_without_explicit_promise(self) -> None:
+        with HTTPSConnectionPool(
+            self.host,
+            self.https_port,
+            ca_certs=self.ca_authority,
+            resolver=self.test_resolver,
+            disabled_svn={HttpVersion.h11, HttpVersion.h3},
+            maxsize=1,
+            timeout=5,
+        ) as pool:
+            slow = pool.urlopen(
+                "GET",
+                "/delay/1",
+                multiplexed=True,
+                timeout=Timeout(connect=3, read=0.25),
+            )
+            fast = pool.urlopen(
+                "GET", "/get", multiplexed=True, timeout=Timeout(connect=3, read=None)
+            )
+            assert isinstance(slow, ResponsePromise)
+            assert isinstance(fast, ResponsePromise)
+            response = pool.get_response()
+            assert response is not None and response.status == 200
+            assert fast.is_ready and not slow.is_ready
+            assert pool.pool is not None
+            with pool.pool.borrow() as conn:
+                assert conn.timeout is None
+
+            # A second slow stream with no deadline must not mask the first.
+            other = pool.urlopen(
+                "GET",
+                "/delay/1",
+                multiplexed=True,
+                timeout=Timeout(connect=3, read=None),
+            )
+            assert isinstance(other, ResponsePromise)
+            with pytest.raises(ReadTimeoutError, match="read timeout=0.25"):
+                pool.get_response()
+            response = pool.get_response(promise=other)
+            assert response is not None and response.status == 200
+            response = pool.get_response(promise=slow)
+            assert response is not None and response.status == 200
+            assert pool.num_connections == 1
+
     @pytest.mark.parametrize("version", [20, 30])
     @pytest.mark.parametrize("read_timeout", [0.05, None])
     def test_response_promise_read_timeout(

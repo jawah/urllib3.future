@@ -42,6 +42,16 @@ class HTTP2Peer(NamedTuple):
 def http2_peer(request: pytest.FixtureRequest) -> Iterator[HTTP2Peer]:
     """A TLS peer controlling flow credit, EOF, and PING acknowledgements."""
     mode = getattr(request, "param", "normal")
+    websocket = mode in ("ws-reset", "ws-eof")
+    # A masked one-byte WebSocket message consumes seven bytes of credit.
+    initial_window = {
+        "upload-eof": 0,
+        "raw-eof": 0,
+        "flow-control": 1024,
+        "early-upload": 1024,
+        "ws-reset": 7,
+        "ws-eof": 7,
+    }.get(mode)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(DEFAULT_CERTS["certfile"], DEFAULT_CERTS["keyfile"])
     # A fresh context advertises no ALPN; OpenSSL 1.0.2 rejects an empty list.
@@ -98,18 +108,11 @@ def http2_peer(request: pytest.FixtureRequest) -> Iterator[HTTP2Peer]:
                             uploads: dict[int, bytearray] = {}
                             tunnels: set[int] = set()
                             first_download: int | None = None
-                            if mode in (
-                                "upload-eof",
-                                "raw-eof",
-                                "flow-control",
-                                "early-upload",
-                            ):
+                            if initial_window is not None:
                                 peer.local_settings = Settings(
                                     client=False,
                                     initial_values={
-                                        SettingCodes.INITIAL_WINDOW_SIZE: 1024
-                                        if mode in ("flow-control", "early-upload")
-                                        else 0,
+                                        SettingCodes.INITIAL_WINDOW_SIZE: initial_window,
                                         SettingCodes.ENABLE_CONNECT_PROTOCOL: 1,
                                     },
                                 )
@@ -124,7 +127,30 @@ def http2_peer(request: pytest.FixtureRequest) -> Iterator[HTTP2Peer]:
                                 for event in events:
                                     if isinstance(event, RequestReceived):
                                         requests.put(event.headers)
-                                        if mode == "flow-control":
+                                        if websocket:
+                                            from wsproto.utilities import (
+                                                generate_accept_token,
+                                            )
+
+                                            key = dict(event.headers).get(
+                                                b"sec-websocket-key"
+                                            )
+                                            headers = [(b":status", b"200")]
+                                            if key is not None:
+                                                headers.append(
+                                                    (
+                                                        b"sec-websocket-accept",
+                                                        generate_accept_token(key),
+                                                    )
+                                                )
+                                            peer.send_headers(event.stream_id, headers)
+                                            if key is None:
+                                                peer.send_data(
+                                                    event.stream_id,
+                                                    b"ok",
+                                                    end_stream=True,
+                                                )
+                                        elif mode == "flow-control":
                                             if (
                                                 dict(event.headers)[b":method"]
                                                 == b"CONNECT"
@@ -247,6 +273,13 @@ def http2_peer(request: pytest.FixtureRequest) -> Iterator[HTTP2Peer]:
                                                 close = True
                                             elif mode == "ping-client":
                                                 peer.ping(b"server01")
+                                    elif websocket and isinstance(event, DataReceived):
+                                        if mode == "ws-reset":
+                                            peer.reset_stream(
+                                                event.stream_id, error_code=8
+                                            )
+                                        else:
+                                            close = True
                                     elif isinstance(event, PingReceived):
                                         pings.put(event.ping_data)
                                         if mode == "ignore-ping":

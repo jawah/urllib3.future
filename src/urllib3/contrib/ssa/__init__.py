@@ -7,6 +7,7 @@ import sys
 import typing
 import warnings
 
+from ...exceptions import BaseSSLError
 from ._timeout import timeout
 from ._gro import open_dgram_connection, DatagramReader, DatagramWriter
 from ..bulkio._async import AsyncBufferedReader, open_connection
@@ -498,7 +499,10 @@ class AsyncSocket:
                         return await self._reader.read(n=size)
                 except (FutureTimeoutError, AsyncioTimeoutError, TimeoutError) as e:
                     raise StandardTimeoutError from e
-                except OSError as e:  # Defensive: treat any OSError as ConnReset!
+                except BaseSSLError:
+                    # A reset can signal EOF for a close-delimited body.
+                    raise
+                except OSError as e:  # Defensive: other transport errors.
                     raise ConnectionResetError() from e
             return await self._reader.read(n=size)
         finally:

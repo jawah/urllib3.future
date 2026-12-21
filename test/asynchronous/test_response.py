@@ -319,6 +319,18 @@ class TestAsyncResponse:
 
         assert await r.data == b"foofoofoo"
 
+    async def test_gzip_read_at_member_boundary(self) -> None:
+        first, second = b"a" * 128, b"second"
+        data = gzip.compress(first) + gzip.compress(second)
+        response = AsyncHTTPResponse(
+            _make_async_fp(data),
+            headers={"content-encoding": "gzip"},
+            preload_content=False,
+        )
+        assert await response.read(len(first)) == first
+        assert await response.read(len(first)) == second
+        assert await response.read() == b""
+
     async def test_decode_gzip_error(self) -> None:
         fp = _make_async_fp(b"foo")
         r = AsyncHTTPResponse(
@@ -474,9 +486,10 @@ class TestAsyncResponse:
         with pytest.raises(DecodeError):
             await r.read()
 
-    @onlyZstd()
+    @pytest.mark.skipif(zstd is None, reason="Zstandard is not available")
     @pytest.mark.parametrize("data", [b"foo", b"x" * 100])
-    async def test_decode_zstd_incomplete(self, data: bytes) -> None:
+    @pytest.mark.parametrize("amt", [None, 1024])
+    async def test_decode_zstd_incomplete(self, data: bytes, amt: int | None) -> None:
         data = zstd.compress(data)
         fp = _make_async_fp(data[:-1])
         r = AsyncHTTPResponse(
@@ -486,7 +499,39 @@ class TestAsyncResponse:
         )
 
         with pytest.raises(DecodeError):
-            await r.read()
+            await r.read(amt)
+
+    @pytest.mark.skipif(zstd is None, reason="Zstandard is not available")
+    @pytest.mark.parametrize("amt", [8, -1])
+    async def test_stream_validates_zstd_at_native_eof(self, amt: int) -> None:
+        data = zstd.compress(b"zstandard body")[:-1]
+        fp = _make_async_fp(data)
+        response = AsyncHTTPResponse(
+            fp, headers={"content-encoding": "zstd"}, preload_content=False
+        )
+        with pytest.raises(DecodeError):
+            async for _ in response.stream(amt):
+                pass
+
+    @pytest.mark.parametrize("encoding", ["deflate", "deflate, gzip"])
+    async def test_bounded_read_flushes_raw_deflate(self, encoding: str) -> None:
+        payload = b"abc" * 10
+        compressor = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+        data = compressor.compress(payload) + compressor.flush()
+        if encoding.endswith("gzip"):
+            data = gzip.compress(data)
+        response = AsyncHTTPResponse(
+            _make_async_fp(data),
+            headers={"content-encoding": encoding},
+            preload_content=False,
+        )
+        chunks = [await response.read(4) for _ in range(2)]
+        with pytest.raises(RuntimeError, match="decode_content=False"):
+            await response.read(1, decode_content=False)
+        chunks += [await response.read(4) for _ in range(6)]
+        assert all(0 < len(chunk) <= 4 for chunk in chunks)
+        assert b"".join(chunks) == payload
+        assert await response.read(4) == b""
 
     async def test_multi_decoding_deflate_deflate(self) -> None:
         data = zlib.compress(zlib.compress(b"foo"))
@@ -610,6 +655,8 @@ class TestAsyncResponse:
 
         assert await resp.read(1) == b"f"
 
+        position = resp.tell()
+        assert await resp.read(0, decode_content=False) == b""
         with pytest.raises(
             RuntimeError,
             match=(
@@ -627,6 +674,9 @@ class TestAsyncResponse:
             ),
         ):
             await resp.read(decode_content=False)
+
+        assert resp.tell() == position
+        assert await resp.read() == b"oo"
 
     async def test_read_with_mix_decode_toggle(self) -> None:
         data = zlib.compress(b"foo")

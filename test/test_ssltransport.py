@@ -502,6 +502,17 @@ class TestSSLTransportWithMock:
         with pytest.raises(ValueError):
             ssl_transport.send(None, flags=1)  # type: ignore[arg-type]
 
+    def test_suppressed_ragged_eof_return_types(self) -> None:
+        transport = SSLTransport(mock.Mock(), mock.create_autospec(ssl_.SSLContext))
+        with mock.patch.object(
+            transport,
+            "_ssl_io_loop",
+            side_effect=ssl.SSLError(ssl.SSL_ERROR_EOF, "EOF"),
+        ):
+            assert transport.recv(1) == b""
+            assert transport.read(1) == b""
+            assert transport.recv_into(bytearray(1)) == 0
+
     def test_wrap_ssl_read_error(self) -> None:
         server_hostname = "example-domain.com"
         sock = mock.Mock()

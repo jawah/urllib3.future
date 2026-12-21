@@ -389,9 +389,14 @@ class HTTP2ProtocolHyperImpl(HTTP2Protocol):
     def should_wait_remote_flow_control(
         self, stream_id: int, amt: int | None = None
     ) -> bool | None:
-        flow_remaining_bytes: int = self._connection.local_flow_control_window(
-            stream_id
-        )
+        try:
+            flow_remaining_bytes: int = self._connection.local_flow_control_window(
+                stream_id
+            )
+        except jh2.exceptions.StreamClosedError:
+            # RST_STREAM can arrive while a CONNECT write waits for credit.
+            self._events.discard(stream_id)
+            raise
 
         if amt is None:
             return (

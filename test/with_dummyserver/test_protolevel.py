@@ -881,7 +881,8 @@ def test_raw_close_survives_failed_fin_write(
                     extension.send_payload(b"body")
             else:
                 extension.close()
-        assert rejected
+        # A failed flow-control wait already closed the write side.
+        assert rejected is not peer_closed
         assert extension.closed and response.closed
         extension.close()
         response.close()

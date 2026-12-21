@@ -1,1 +1,0 @@
-Fixed a malformed ``Alt-Svc`` alternative authority (no or several ``:``) raising a bare ``ValueError`` instead of being ignored.

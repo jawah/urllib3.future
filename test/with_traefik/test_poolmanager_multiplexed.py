@@ -562,12 +562,12 @@ class TestPoolManagerMultiplexed(TraefikTestCase):
 
             assert incr > 0
 
+    @pytest.mark.parametrize("explicit_promise", [False, True])
     def test_multiplexed_retry_exhausted_returns_response_when_not_raising(
         self,
+        explicit_promise: bool,
     ) -> None:
-        """Covers the retry-from-promise branch in ``PoolManager.get_response``.
-        Forces a deterministic 503 via ``/status/503`` so the retry path is taken on every attempt;
-        """
+        """One retry should preserve caller metadata and return the last 503."""
         with PoolManager(
             ca_certs=self.ca_authority,
             resolver=self.test_resolver,
@@ -583,10 +583,16 @@ class TestPoolManagerMultiplexed(TraefikTestCase):
             )
             assert isinstance(promise, ResponsePromise)
 
-            response = pool.get_response(promise=promise)
+            promise.set_parameter("request_id", "original")
+            response = pool.get_response(promise=promise if explicit_promise else None)
             assert response is not None
             # Retries exhausted but raise_on_status=False -> final 503 returned.
             assert response.status == 503
+            origin = getattr(response._fp, "from_promise", None)
+            assert isinstance(origin, ResponsePromise)
+            assert origin.get_parameter("request_id") == "original"
+            connection_pool = pool.connection_from_url(self.https_url)
+            assert connection_pool.num_requests == 2
 
     def test_multiplexed_retry_exhausted_raises_when_configured(self) -> None:
         """Companion to the previous test -- with ``raise_on_status=True`` the

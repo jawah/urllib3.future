@@ -664,6 +664,11 @@ class AsyncHTTPConnection(AsyncHfaceBackend):
 
         if promise is None:
             promise = low_response.from_promise
+            # Apply the winning stream's own timeout before reading its body.
+            if promise is not None and "read_timeout" in promise._parameters:
+                self.timeout = promise.get_parameter("read_timeout")
+                if self.sock is not None:
+                    self.sock.settimeout(self.timeout)
 
         if promise is None:
             raise OSError  # Defensive: custom backends may omit originating promise metadata.

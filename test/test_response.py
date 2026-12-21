@@ -17,6 +17,7 @@ import pytest
 
 from urllib3 import HTTPHeaderDict
 from urllib3.backend import LowLevelResponse
+from urllib3.backend._async import AsyncLowLevelResponse
 from urllib3.exceptions import (
     DecodeError,
     IncompleteRead,
@@ -361,6 +362,16 @@ class TestResponse:
 
         assert r.data == b"foofoofoo"
 
+    def test_gzip_read_at_member_boundary(self) -> None:
+        first, second = b"a" * 128, b"second"
+        data = gzip.compress(first) + gzip.compress(second)
+        response = HTTPResponse(
+            BytesIO(data), headers={"content-encoding": "gzip"}, preload_content=False
+        )
+        assert response.read(len(first)) == first
+        assert response.read(len(first)) == second
+        assert response.read() == b""
+
     def test_decode_gzip_error(self) -> None:
         fp = BytesIO(b"foo")
         with pytest.raises(DecodeError):
@@ -531,14 +542,55 @@ class TestResponse:
         with pytest.raises(DecodeError):
             HTTPResponse(fp, headers={"content-encoding": "zstd"})
 
-    @onlyZstd()
+    @pytest.mark.skipif(zstd is None, reason="Zstandard is not available")
     @pytest.mark.parametrize("data", [b"foo", b"x" * 100])
-    def test_decode_zstd_incomplete(self, data: bytes) -> None:
+    @pytest.mark.parametrize("bounded", [False, True])
+    def test_decode_zstd_incomplete(self, data: bytes, bounded: bool) -> None:
         data = zstd.compress(data)
         fp = BytesIO(data[:-1])
 
         with pytest.raises(DecodeError):
-            HTTPResponse(fp, headers={"content-encoding": "zstd"})
+            response = HTTPResponse(
+                fp, headers={"content-encoding": "zstd"}, preload_content=not bounded
+            )
+            if bounded:
+                response.read(1024)
+
+    @pytest.mark.skipif(zstd is None, reason="Zstandard is not available")
+    @pytest.mark.parametrize("amt", [8, -1])
+    def test_stream_validates_zstd_at_native_eof(self, amt: int) -> None:
+        data = zstd.compress(b"zstandard body")[:-1]
+
+        def body_reader(
+            amt: int | None, stream_id: int | None
+        ) -> tuple[list[bytes], bool, HTTPHeaderDict | None]:
+            return [data], True, None
+
+        fp = LowLevelResponse("GET", 200, 20, "OK", HTTPHeaderDict(), body_reader)
+        response = HTTPResponse(
+            fp, headers={"content-encoding": "zstd"}, preload_content=False
+        )
+        with pytest.raises(DecodeError):
+            for _ in response.stream(amt):
+                pass
+
+    @pytest.mark.parametrize("encoding", ["deflate", "deflate, gzip"])
+    def test_bounded_read_flushes_raw_deflate(self, encoding: str) -> None:
+        payload = b"abc" * 10
+        compressor = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+        data = compressor.compress(payload) + compressor.flush()
+        if encoding.endswith("gzip"):
+            data = gzip.compress(data)
+        response = HTTPResponse(
+            BytesIO(data), headers={"content-encoding": encoding}, preload_content=False
+        )
+        chunks = [response.read(4) for _ in range(2)]
+        with pytest.raises(RuntimeError, match="decode_content=False"):
+            response.read(1, decode_content=False)
+        chunks += [response.read(4) for _ in range(6)]
+        assert all(0 < len(chunk) <= 4 for chunk in chunks)
+        assert b"".join(chunks) == payload
+        assert response.read(4) == b""
 
     def test_multi_decoding_deflate_deflate(self) -> None:
         data = zlib.compress(zlib.compress(b"foo"))
@@ -759,6 +811,8 @@ class TestResponse:
 
         assert resp.read(1) == b"f"
 
+        position = resp.tell()
+        assert resp.read(0, decode_content=False) == b""
         with pytest.raises(
             RuntimeError,
             match=(
@@ -776,6 +830,9 @@ class TestResponse:
             ),
         ):
             resp.read(decode_content=False)
+
+        assert resp.tell() == position
+        assert resp.read() == b"oo"
 
     def test_read_with_mix_decode_toggle(self) -> None:
         data = zlib.compress(b"foo")
@@ -1279,6 +1336,20 @@ class TestResponse:
 
         resp = HTTPResponse(fp, headers=headers, preload_content=False)
         assert resp.length_remaining is None
+
+    @pytest.mark.parametrize("response", [LowLevelResponse, AsyncLowLevelResponse])
+    def test_repeated_content_length(
+        self, response: type[LowLevelResponse] | type[AsyncLowLevelResponse]
+    ) -> None:
+        headers = HTTPHeaderDict()
+        headers.add("content-length", "3")
+        headers.add("content-length", "3")
+        assert response("GET", 200, 20, "OK", headers, None).length == 3
+
+        for value in ("3, 4", "3, ", "3, +3", "invalid"):
+            headers["content-length"] = value
+            with pytest.raises(InvalidHeader, match="Content-Length"):
+                response("GET", 200, 20, "OK", headers, None)
 
     def test_length_with_multiple_content_lengths(self) -> None:
         headers = {"content-length": "5, 5, 5"}
