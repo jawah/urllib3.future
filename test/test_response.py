@@ -541,14 +541,55 @@ class TestResponse:
         with pytest.raises(DecodeError):
             HTTPResponse(fp, headers={"content-encoding": "zstd"})
 
-    @onlyZstd()
+    @pytest.mark.skipif(zstd is None, reason="Zstandard is not available")
     @pytest.mark.parametrize("data", [b"foo", b"x" * 100])
-    def test_decode_zstd_incomplete(self, data: bytes) -> None:
+    @pytest.mark.parametrize("bounded", [False, True])
+    def test_decode_zstd_incomplete(self, data: bytes, bounded: bool) -> None:
         data = zstd.compress(data)
         fp = BytesIO(data[:-1])
 
         with pytest.raises(DecodeError):
-            HTTPResponse(fp, headers={"content-encoding": "zstd"})
+            response = HTTPResponse(
+                fp, headers={"content-encoding": "zstd"}, preload_content=not bounded
+            )
+            if bounded:
+                response.read(1024)
+
+    @pytest.mark.skipif(zstd is None, reason="Zstandard is not available")
+    @pytest.mark.parametrize("amt", [8, -1])
+    def test_stream_validates_zstd_at_native_eof(self, amt: int) -> None:
+        data = zstd.compress(b"zstandard body")[:-1]
+
+        def body_reader(
+            amt: int | None, stream_id: int | None
+        ) -> tuple[list[bytes], bool, HTTPHeaderDict | None]:
+            return [data], True, None
+
+        fp = LowLevelResponse("GET", 200, 20, "OK", HTTPHeaderDict(), body_reader)
+        response = HTTPResponse(
+            fp, headers={"content-encoding": "zstd"}, preload_content=False
+        )
+        with pytest.raises(DecodeError):
+            for _ in response.stream(amt):
+                pass
+
+    @pytest.mark.parametrize("encoding", ["deflate", "deflate, gzip"])
+    def test_bounded_read_flushes_raw_deflate(self, encoding: str) -> None:
+        payload = b"abc" * 10
+        compressor = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+        data = compressor.compress(payload) + compressor.flush()
+        if encoding.endswith("gzip"):
+            data = gzip.compress(data)
+        response = HTTPResponse(
+            BytesIO(data), headers={"content-encoding": encoding}, preload_content=False
+        )
+        chunks = [response.read(4) for _ in range(2)]
+        with pytest.raises(RuntimeError, match="decode_content=False"):
+            response.read(1, decode_content=False)
+        chunks += [response.read(4) for _ in range(6)]
+        assert all(0 < len(chunk) <= 4 for chunk in chunks)
+        assert b"".join(chunks) == payload
+        assert response.read(4) == b""
 
     def test_multi_decoding_deflate_deflate(self) -> None:
         data = zlib.compress(zlib.compress(b"foo"))

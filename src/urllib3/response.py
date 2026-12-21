@@ -818,7 +818,9 @@ class HTTPResponse(io.IOBase):
         being used.
         """
         if self._decoder:
-            return self._decoder.decompress(b"") + self._decoder.flush()
+            data = self._decoder.decompress(b"") + self._decoder.flush()
+            self._decoder = None
+            return data
         return b""
 
     # Compatibility methods for `io` module
@@ -1260,13 +1262,9 @@ class HTTPResponse(io.IOBase):
                 self._uncached_read_occurred = True
 
             if amt and amt < 0:
-                amt = len(data)
+                amt = len(data) or None
 
-            flush_decoder = False
-            if amt is None:
-                flush_decoder = True
-            elif amt != 0 and not data:
-                flush_decoder = True
+            flush_decoder = amt is None or not data
 
             decoder = self._decoder
             if not self._decoded_buffer:
@@ -1278,7 +1276,7 @@ class HTTPResponse(io.IOBase):
                 ):
                     return data
 
-                if not data and (decoder is None or not decoder.has_unconsumed_tail):
+                if not data and (decoder is None or not self._has_decoded_content):
                     return data
 
             if amt is None:
@@ -1315,7 +1313,7 @@ class HTTPResponse(io.IOBase):
                     decoded_data = self._decode(
                         data,
                         decode_content,
-                        flush_decoder,
+                        flush_decoder=not data,
                         max_length=amt - len(self._decoded_buffer),
                     )
                     self._decoded_buffer.put(decoded_data)
@@ -1399,7 +1397,8 @@ class HTTPResponse(io.IOBase):
         while (
             not is_fp_closed(fp)
             or self._decoded_buffer
-            or (self._decoder and self._decoder.has_unconsumed_tail)
+            # The last nonempty read may have closed the transport before flush.
+            or (self._decoder and self._has_decoded_content)
         ):
             size = self._stream_block_size(native, amt, decode_content)
             error = None
