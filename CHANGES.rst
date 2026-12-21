@@ -1,3 +1,51 @@
+Unreleased (draft)
+==================
+
+- **Security** — Prevented proxy headers from reaching the origin server when
+  a connection pool followed a redirect through an existing CONNECT tunnel.
+  Backported from https://github.com/urllib3/urllib3/security/advisories/GHSA-rhw4-jf8v-p749.
+- **Security** — Fixed a bug that could repeat decompressed data and exhaust
+  memory when a read ended exactly between two gzip members.
+  Backported from https://github.com/urllib3/urllib3/security/advisories/GHSA-8qhf-47q9-4g2j.
+- Fixed ``PoolManager`` and ``AsyncPoolManager`` ignoring ``Retry-After`` when
+  following redirects.
+  Backported from https://github.com/urllib3/urllib3/pull/5330.
+- Fixed an ``OverflowError`` in retry backoff after many consecutive failures,
+  even when backoff was disabled.
+  Backported from https://github.com/urllib3/urllib3/pull/5305.
+- Fixed ``read(amt)`` and ``stream(amt)`` dropping the last bytes of raw deflate
+  responses. Both now raise ``DecodeError`` if a Zstandard response ends early.
+  Backported from https://github.com/urllib3/urllib3/pull/5316.
+- Fixed ``read(decode_content=False)`` consuming response data before raising
+  ``RuntimeError`` when decoding had already started.
+  Backported from https://github.com/urllib3/urllib3/pull/5344.
+- Fixed the return value of ``SSLTransport.recv()`` and ``SSLTransport.read()``
+  when suppressing an unexpected TLS EOF. Both return ``b""`` when called
+  without a destination buffer.
+  Backported from https://github.com/urllib3/urllib3/pull/5279.
+- Fixed a hang when ``get_response()`` retried a multiplexed request without
+  an explicit promise. Status retries now preserve caller metadata and respect
+  the retry limit, including when ``raise_on_status=False``.
+- Fixed ``get_response()`` using the wrong timeout when waiting for any HTTP/2
+  or HTTP/3 response. It now waits for headers using the shortest pending read
+  timeout on the connection, then uses the selected stream's timeout for the body.
+- Fixed a socket leak when a peer reset an HTTP/2 or HTTP/3 stream before
+  sending response headers. ``get_response()`` no longer retries the wait
+  on a closed stream.
+- Fixed cleanup of HTTP/2 WebSocket and CONNECT streams after a reset or
+  failed write. If the peer resets a stream while a write is waiting for
+  flow control, the write now raises ``ProtocolError``. Other streams stay usable.
+- Fixed synchronous Server-Sent Events cleanup raising ``UnavailableTraffic``
+  after the response ended or a read failed, sometimes hiding the original error.
+- Fixed asyncio reads silently returning a partial body after a TLS error
+  on a close-delimited response. Affected reads now raise ``SSLError``.
+- Accepted repeated ``Content-Length`` values when they agree. Conflicting
+  or malformed lists now raise ``InvalidHeader``.
+- Fixed malformed HTTP/1.1 chunk sizes being reported as invalid response
+  headers. Reading the body now raises ``ProtocolError``.
+- Stopped reporting part of a Unix socket path as an IP address.
+  ``ConnectionInfo.destination_address`` now stays ``None`` for Unix sockets.
+
 2.25.911 (2026-12-14)
 =====================
 
