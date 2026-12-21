@@ -5033,6 +5033,19 @@ class TestConnectionUtilities(SocketDummyServerTestCase):
             finally:
                 response.close()
 
+    def test_sse_close_after_interrupted_read(self) -> None:
+        self.start_response_handler(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+            b"Transfer-Encoding: chunked\r\n\r\nA\r\ndata: x\n"
+        )
+        with PoolManager(timeout=5) as manager:
+            response = manager.urlopen("GET", f"psse://{self.host}:{self.port}/")
+            assert response.extension is not None
+            with pytest.raises(ProtocolError), response:
+                response.extension.next_payload()
+            assert response.extension.closed
+        assert manager.pools.rsize() == 0
+
     @pytest.mark.parametrize("incomplete_utf8", [False, True])
     def test_sse_utf8_at_eof(self, incomplete_utf8: bool) -> None:
         body = "data: first €\n\n".encode()

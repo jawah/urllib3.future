@@ -165,6 +165,7 @@ class ServerSideEventExtensionFromHTTP(ExtensionFromHTTP):
             self._stream.close()
             if (
                 self._response._fp is not None
+                and not self._response._fp.closed
                 and self._police_officer is not None
                 and hasattr(self._response._fp, "abort")
             ):
