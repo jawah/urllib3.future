@@ -1854,14 +1854,6 @@ class HTTPConnectionPool(ConnectionPool, RequestMethods):
             self.proxy, self.proxy_config, destination_scheme
         )
 
-        # Merge the proxy headers. Only done when not using HTTP CONNECT. We
-        # have to copy the headers dict so we can safely change it without those
-        # changes being reflected in anyone else's copy.
-        if not http_tunnel_required:
-            # Mapping implementations need not provide dict.copy().
-            headers = headers.copy() if hasattr(headers, "copy") else dict(headers)
-            headers.update(self.proxy_headers)
-
         # Must keep the exception bound to a separate variable or else Python 3
         # complains about UnboundLocalError.
         err = None
@@ -1901,13 +1893,22 @@ class HTTPConnectionPool(ConnectionPool, RequestMethods):
             # mess.
             response_conn = conn if not release_conn else None
 
+            # A redirect can reuse a tunnel. Only a forwarding connection
+            # gets proxy headers, and only for this request.
+            outgoing_headers = headers
+            if self.proxy is not None and conn.proxy_is_forwarding:
+                outgoing_headers = (
+                    headers.copy() if hasattr(headers, "copy") else dict(headers)
+                )
+                outgoing_headers.update(self.proxy_headers)
+
             # Make the request on the HTTPConnection object
             response = self._make_request(  # type: ignore[call-overload,misc]
                 conn,
                 method,
                 url,
                 body=body,
-                headers=headers,
+                headers=outgoing_headers,
                 retries=retries,
                 timeout=timeout_obj,
                 chunked=chunked,
