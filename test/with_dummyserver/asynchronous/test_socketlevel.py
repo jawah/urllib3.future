@@ -55,6 +55,45 @@ from urllib3.util.retry import Retry
 
 @pytest.mark.asyncio
 class TestSSL(SocketDummyServerTestCase):
+    @pytest.mark.parametrize("timeout", [None, 5])
+    @pytest.mark.parametrize(
+        "body",
+        [
+            b"Connection: close\r\n\r\nabc",
+            b"Content-Length: 9\r\n\r\nabc",
+            b"Transfer-Encoding: chunked\r\n\r\n9\r\nabc",
+        ],
+    )
+    async def test_tls_error_after_partial_body(
+        self, timeout: int | None, body: bytes
+    ) -> None:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(DEFAULT_CERTS["certfile"], DEFAULT_CERTS["keyfile"])
+        ready = Event()
+        done = Event()
+
+        def socket_handler(listener: socket.socket) -> None:
+            with context.wrap_socket(listener.accept()[0], server_side=True) as tls:
+                consume_socket(tls)
+                tls.sendall(b"HTTP/1.1 200 OK\r\n" + body)
+                if ready.wait(5):
+                    with socket.socket(fileno=tls.detach()) as tcp:
+                        tcp.sendall(b"not a TLS record")
+                        done.wait(5)
+
+        self._start_server(socket_handler)
+        async with AsyncHTTPSConnectionPool(
+            self.host, self.port, ca_certs=DEFAULT_CA, retries=False, timeout=timeout
+        ) as pool:
+            response = await pool.request("GET", "/", preload_content=False)
+            try:
+                assert await response.read(3) == b"abc"
+                ready.set()
+                with pytest.raises(SSLError):
+                    await response.read()
+            finally:
+                done.set()
+
     @pytest.mark.parametrize(
         "content_length,preload_content,read_amt",
         [
