@@ -1,5 +1,5 @@
-Unreleased (draft)
-==================
+2.25.912 (2026-12-21)
+=====================
 
 - **Security** — Prevented proxy headers from reaching the origin server when
   a connection pool followed a redirect through an existing CONNECT tunnel.
@@ -43,6 +43,9 @@ Unreleased (draft)
   or malformed lists now raise ``InvalidHeader``.
 - Fixed malformed HTTP/1.1 chunk sizes being reported as invalid response
   headers. Reading the body now raises ``ProtocolError``.
+- Fixed malformed ``Alt-Svc`` authorities raising ``ValueError`` after a successful
+  request. The client now skips the invalid entry and checks the remaining
+  alternatives. (#459)
 - Stopped reporting part of a Unix socket path as an IP address.
   ``ConnectionInfo.destination_address`` now stays ``None`` for Unix sockets.
 
