@@ -4890,11 +4890,21 @@ class TestRemoteClosedWithoutResponse(SocketDummyServerTestCase):
 
 
 class TestInvalidHTTPResponse(SocketDummyServerTestCase):
-    """Covers the h11 ``RemoteProtocolError`` -> ``InvalidHeader`` translation
-    in ``__exchange_until`` (lines ~1150-1155 sync, async mirror). h11 raises
-    400 with a message containing ``header`` when it sees a malformed response
-    header on the wire.
-    """
+    def test_invalid_chunk_size_is_body_error(self) -> None:
+        def socket_handler(listener: socket.socket) -> None:
+            with listener.accept()[0] as sock:
+                consume_socket(sock)
+                sock.sendall(
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                    b"3\r\nabc\r\nxx\r\n"
+                )
+
+        self._start_server(socket_handler)
+        with HTTPConnectionPool(self.host, self.port, retries=False) as pool:
+            response = pool.request("GET", "/", preload_content=False)
+            assert response.read(3) == b"abc"
+            with pytest.raises(ProtocolError, match="chunk"):
+                response.read()
 
     def test_garbage_header_separator_raises_invalid_header(self) -> None:
         def socket_handler(listener: socket.socket) -> None:
@@ -4912,7 +4922,7 @@ class TestInvalidHTTPResponse(SocketDummyServerTestCase):
         with HTTPConnectionPool(
             self.host, self.port, timeout=LONG_TIMEOUT, retries=False
         ) as pool:
-            with pytest.raises((InvalidHeader, ProtocolError)):
+            with pytest.raises(InvalidHeader):
                 pool.request("GET", "/")
 
 

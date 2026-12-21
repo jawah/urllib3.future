@@ -1429,7 +1429,21 @@ class TestRemoteClosedWithoutResponse(SocketDummyServerTestCase):
 
 @pytest.mark.asyncio
 class TestInvalidHTTPResponse(SocketDummyServerTestCase):
-    """Async mirror covering the malformed-header path."""
+    async def test_invalid_chunk_size_is_body_error(self) -> None:
+        def socket_handler(listener: socket.socket) -> None:
+            with listener.accept()[0] as sock:
+                consume_socket(sock)
+                sock.sendall(
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                    b"3\r\nabc\r\nxx\r\n"
+                )
+
+        self._start_server(socket_handler)
+        async with AsyncHTTPConnectionPool(self.host, self.port, retries=False) as pool:
+            response = await pool.request("GET", "/", preload_content=False)
+            assert await response.read(3) == b"abc"
+            with pytest.raises(ProtocolError, match="chunk"):
+                await response.read()
 
     async def test_garbage_header_separator_raises_invalid_header(self) -> None:
         def socket_handler(listener: socket.socket) -> None:
@@ -1444,7 +1458,7 @@ class TestInvalidHTTPResponse(SocketDummyServerTestCase):
 
         self._start_server(socket_handler)
         async with AsyncHTTPConnectionPool(self.host, self.port, retries=False) as pool:
-            with pytest.raises((InvalidHeader, ProtocolError)):
+            with pytest.raises(InvalidHeader):
                 await pool.request("GET", "/")
 
 

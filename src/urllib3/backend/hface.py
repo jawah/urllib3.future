@@ -1240,16 +1240,13 @@ class HfaceBackend(BaseBackend):
                     # while we could retry this, we should not as some servers can have tricky edge cases
                     # where a request could actually be executed without you knowing so.
                     # see https://github.com/jawah/urllib3.future/issues/280 for the rationale behind this change.
+                    expecting_headers = event_type is HeadersReceived or (
+                        isinstance(event_type, tuple) and HeadersReceived in event_type
+                    )
                     if (
                         reach_socket
                         and data_in == b""
-                        and (
-                            (
-                                isinstance(event_type, tuple)
-                                and HeadersReceived in event_type
-                            )
-                            or (event_type is HeadersReceived)
-                        )
+                        and expecting_headers
                         and not any(isinstance(e, HeadersReceived) for e in events)
                     ):
                         # Let downstream retry handlers recognize the remote close.
@@ -1258,8 +1255,10 @@ class HfaceBackend(BaseBackend):
 
                     if event.is_tls_error:
                         raise SSLError(event.message)
+                    # h11 also calls a chunk size line a "chunk header".
                     if (
-                        event.error_code == 400
+                        expecting_headers
+                        and event.error_code == 400
                         and event.message
                         and "header" in event.message
                     ):
