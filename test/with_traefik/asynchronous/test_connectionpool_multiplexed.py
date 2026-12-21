@@ -143,6 +143,30 @@ class TestConnectionPoolMultiplexed(TraefikTestCase):
                 for conn in tuple(pool.pool._registry.values()):
                     await conn.close()
 
+    async def test_status_retry_without_explicit_promise(self) -> None:
+        async with AsyncHTTPSConnectionPool(
+            self.host,
+            self.https_port,
+            ca_certs=self.ca_authority,
+            resolver=self.test_async_resolver,
+            disabled_svn={HttpVersion.h11, HttpVersion.h3},
+            maxsize=1,
+            timeout=5,
+        ) as pool:
+            promise = await pool.urlopen(
+                "GET",
+                "/status/503",
+                retries=Retry(total=1, status_forcelist=[503]),
+                multiplexed=True,
+            )
+            assert isinstance(promise, ResponsePromise)
+            with pytest.raises(MaxRetryError, match="503"):
+                await pool.get_response()
+
+            response = await pool.urlopen("GET", "/get")
+            assert response.status == 200
+            assert pool.num_connections == 1
+
     @pytest.mark.parametrize("version", [20, 30])
     @pytest.mark.parametrize("read_timeout", [0.05, None])
     async def test_response_promise_read_timeout(

@@ -1176,7 +1176,7 @@ class AsyncHTTPConnectionPool(AsyncConnectionPool, AsyncRequestMethods):
                 assert_same_host=assert_same_host,
                 timeout=timeout,
                 pool_timeout=pool_timeout,
-                release_conn=False,
+                release_conn=True,
                 chunked=chunked,
                 body_pos=body_pos,
                 preload_content=preload_content,
@@ -1185,6 +1185,10 @@ class AsyncHTTPConnectionPool(AsyncConnectionPool, AsyncRequestMethods):
                 extension=from_promise.get_parameter("extension"),
                 **response_kw,
             )
+
+            # Keep caller metadata without overwriting the new stream's retry budget.
+            for key, value in from_promise._parameters.items():
+                new_promise._parameters.setdefault(key, value)
 
             return await self.get_response(promise=new_promise if promise else None)
 
