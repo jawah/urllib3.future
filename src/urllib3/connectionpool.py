@@ -941,6 +941,10 @@ class HTTPConnectionPool(ConnectionPool, RequestMethods):
                     conn.timeout = typing.cast(
                         typing.Optional[float], promise.get_parameter("read_timeout")
                     )
+                else:
+                    # Any stream can deliver headers, but none should wait past
+                    # the shortest pending read timeout on this connection.
+                    conn.timeout = conn._pending_read_timeout
                 try:
                     response = conn.getresponse(promise=promise, police_officer=police)
                 except (BaseSSLError, OSError) as e:

@@ -167,6 +167,50 @@ class TestConnectionPoolMultiplexed(TraefikTestCase):
             assert response.status == 200
             assert pool.num_connections == 1
 
+    async def test_read_timeout_without_explicit_promise(self) -> None:
+        async with AsyncHTTPSConnectionPool(
+            self.host,
+            self.https_port,
+            ca_certs=self.ca_authority,
+            resolver=self.test_async_resolver,
+            disabled_svn={HttpVersion.h11, HttpVersion.h3},
+            maxsize=1,
+            timeout=5,
+        ) as pool:
+            slow = await pool.urlopen(
+                "GET",
+                "/delay/1",
+                multiplexed=True,
+                timeout=Timeout(connect=3, read=0.25),
+            )
+            fast = await pool.urlopen(
+                "GET", "/get", multiplexed=True, timeout=Timeout(connect=3, read=None)
+            )
+            assert isinstance(slow, ResponsePromise)
+            assert isinstance(fast, ResponsePromise)
+            response = await pool.get_response()
+            assert response is not None and response.status == 200
+            assert fast.is_ready and not slow.is_ready
+            assert pool.pool is not None
+            async with pool.pool.borrow() as conn:
+                assert conn.timeout is None
+
+            # A second slow stream with no deadline must not mask the first.
+            other = await pool.urlopen(
+                "GET",
+                "/delay/1",
+                multiplexed=True,
+                timeout=Timeout(connect=3, read=None),
+            )
+            assert isinstance(other, ResponsePromise)
+            with pytest.raises(ReadTimeoutError, match="read timeout=0.25"):
+                await pool.get_response()
+            response = await pool.get_response(promise=other)
+            assert response is not None and response.status == 200
+            response = await pool.get_response(promise=slow)
+            assert response is not None and response.status == 200
+            assert pool.num_connections == 1
+
     @pytest.mark.parametrize("version", [20, 30])
     @pytest.mark.parametrize("read_timeout", [0.05, None])
     async def test_response_promise_read_timeout(

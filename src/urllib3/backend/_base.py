@@ -665,6 +665,11 @@ class BaseBackend:
         return item.uid in self._promises
 
     @property
+    def _pending_read_timeout(self) -> float | None:
+        timeouts = (p.get_parameter("read_timeout") for p in self._promises.values())
+        return min((t for t in timeouts if t is not None), default=None)
+
+    @property
     def _fast_recv_mode(self) -> bool:
         if len(self._promises) <= 1 or self._svn is HttpVersion.h3:
             return True
