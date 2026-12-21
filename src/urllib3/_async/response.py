@@ -513,6 +513,11 @@ class AsyncHTTPResponse(HTTPResponse):
             self._init_decoder()
             if decode_content is None:
                 decode_content = self.decode_content
+            if not decode_content and self._has_decoded_content:
+                raise RuntimeError(
+                    "Calling read(decode_content=False) is not supported after "
+                    "read(decode_content=True) was called."
+                )
 
             if amt is not None:
                 cache_content = False
@@ -619,11 +624,6 @@ class AsyncHTTPResponse(HTTPResponse):
             else:
                 # do not waste memory on buffer when not decoding
                 if not decode_content:
-                    if self._has_decoded_content:
-                        raise RuntimeError(
-                            "Calling read(decode_content=False) is not supported after "
-                            "read(decode_content=True) was called."
-                        )
                     return data
 
                 decoded_data = self._decode(

@@ -791,11 +791,6 @@ class HTTPResponse(io.IOBase):
         Decode the data passed in and potentially flush the decoder.
         """
         if not decode_content:
-            if self._has_decoded_content:
-                raise RuntimeError(
-                    "Calling read(decode_content=False) is not supported after "
-                    "read(decode_content=True) was called."
-                )
             return data
 
         if max_length is None or flush_decoder:
@@ -1185,6 +1180,11 @@ class HTTPResponse(io.IOBase):
             self._init_decoder()
             if decode_content is None:
                 decode_content = self.decode_content
+            if not decode_content and self._has_decoded_content:
+                raise RuntimeError(
+                    "Calling read(decode_content=False) is not supported after "
+                    "read(decode_content=True) was called."
+                )
 
             if amt is not None:
                 cache_content = False
@@ -1291,11 +1291,6 @@ class HTTPResponse(io.IOBase):
             else:
                 # do not waste memory on buffer when not decoding
                 if not decode_content:
-                    if self._has_decoded_content:
-                        raise RuntimeError(
-                            "Calling read(decode_content=False) is not supported after "
-                            "read(decode_content=True) was called."
-                        )
                     return data
 
                 decoded_data = self._decode(

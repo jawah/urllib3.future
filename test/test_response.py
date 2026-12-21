@@ -769,6 +769,8 @@ class TestResponse:
 
         assert resp.read(1) == b"f"
 
+        position = resp.tell()
+        assert resp.read(0, decode_content=False) == b""
         with pytest.raises(
             RuntimeError,
             match=(
@@ -786,6 +788,9 @@ class TestResponse:
             ),
         ):
             resp.read(decode_content=False)
+
+        assert resp.tell() == position
+        assert resp.read() == b"oo"
 
     def test_read_with_mix_decode_toggle(self) -> None:
         data = zlib.compress(b"foo")
