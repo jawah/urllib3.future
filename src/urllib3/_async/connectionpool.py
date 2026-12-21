@@ -981,6 +981,9 @@ class AsyncHTTPConnectionPool(AsyncConnectionPool, AsyncRequestMethods):
                 retries = retries.increment(
                     method, url, error=new_e, _pool=self, _stacktrace=sys.exc_info()[2]
                 )
+                # Waiting again cannot recover a stream reset by the peer.
+                if promise.get_parameter("police_officer") is None:
+                    raise new_e
                 # Carry the remaining budget into the next response wait.
                 promise.set_parameter("retries", retries)
                 await retries.async_sleep()

@@ -1164,6 +1164,7 @@ class AsyncHfaceBackend(AsyncBaseBackend):
 
                     raise ProtocolError(event.message)
                 elif stream_related_event and isinstance(event, StreamResetReceived):
+                    self._discard_reset_promise(event.stream_id)
                     # we want to catch MUST_USE_HTTP_1_1 or H3_VERSION_FALLBACK
                     # HTTP/2 https://www.rfc-editor.org/rfc/rfc9113.html#name-error-codes
                     # HTTP/3 https://www.iana.org/assignments/http3-parameters/http3-parameters.xhtml#http3-parameters-error-codes

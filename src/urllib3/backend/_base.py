@@ -664,6 +664,16 @@ class BaseBackend:
     def __contains__(self, item: ResponsePromise) -> bool:
         return item.uid in self._promises
 
+    def _discard_reset_promise(self, stream_id: int) -> None:
+        # A reset before response headers leaves no response to collect.
+        promise = self._promises_per_stream.pop(stream_id, None)
+        if promise is not None:
+            del self._promises[promise.uid]
+            police = promise.get_parameter("police_officer")
+            if police is not None:
+                police.forget(promise)
+                promise.set_parameter("police_officer", None)
+
     @property
     def _pending_read_timeout(self) -> float | None:
         timeouts = (p.get_parameter("read_timeout") for p in self._promises.values())

@@ -4680,13 +4680,13 @@ class TestRemoteClosedWithoutResponse(SocketDummyServerTestCase):
                 assert reason in message
 
     @pytest.mark.parametrize(
-        "error_code, multiplexed",
-        [(0xD, False), (0x8, False), (0x8, True)],
+        "error_code, collect",
+        [(0xD, None), (0x8, None), (0x8, "any"), (0x8, "promise")],
     )
     def test_http2_peer_reset(
         self,
         error_code: int,
-        multiplexed: bool,
+        collect: str | None,
     ) -> None:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(DEFAULT_CERTS["certfile"], DEFAULT_CERTS["keyfile"])
@@ -4716,15 +4716,22 @@ class TestRemoteClosedWithoutResponse(SocketDummyServerTestCase):
             ca_certs=DEFAULT_CA,
             timeout=5,
             disabled_svn={HttpVersion.h11, HttpVersion.h3},
-            retries=False,
+            retries=1 if collect == "promise" else False,
         ) as pool:
-            with pytest.raises(ProtocolError, match="reset by remote peer"):
-                if multiplexed:
-                    result = pool.urlopen("GET", "/", multiplexed=True)
-                    assert isinstance(result, ResponsePromise)
-                    pool.get_response()
-                else:
+            if collect is None:
+                with pytest.raises(ProtocolError, match="reset by remote peer"):
                     pool.urlopen("GET", "/")
+                return
+
+            promise = pool.urlopen("GET", "/", multiplexed=True)
+            assert isinstance(promise, ResponsePromise)
+            sock = promise._conn.sock
+            assert sock is not None
+            with pytest.raises(ProtocolError, match="reset by remote peer"):
+                pool.get_response(promise=promise if collect == "promise" else None)
+            assert promise._conn.is_idle
+            assert pool.pool is not None and not pool.pool._has_pending_promises
+        assert sock.fileno() == -1
 
     @pytest.mark.parametrize("through_manager", [False, True])
     @pytest.mark.parametrize("by_promise", [False, True])
