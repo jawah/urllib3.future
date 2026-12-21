@@ -1043,7 +1043,10 @@ class PoolManager(RequestMethods):
 
         log.info("Redirecting %s -> %s", url, redirect_location)
 
+        if retries.cache_response_body and response._body is None:
+            response.read(cache_content=True)
         response.drain_conn()
+        retries.sleep_for_retry(response)
         return self.urlopen(method, redirect_location, **kw)  # type: ignore[no-any-return]
 
     def __repr__(self) -> str:

@@ -997,8 +997,7 @@ def test_retry_delay_body(
             response = owner.get_response(promise=response)
         assert response.status == (200 if total else status)
         assert len(responses) == total + 1
-        if not total or (managed and not deferred and status == 303):
-            # The existing manager redirect path does not call retry-delay hooks.
+        if not total:
             assert observed_bodies == []
         else:
             assert observed_bodies == [payload if cache or preloaded else None]

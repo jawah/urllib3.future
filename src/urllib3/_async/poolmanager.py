@@ -867,7 +867,10 @@ class AsyncPoolManager(AsyncRequestMethods):
 
         log.info("Redirecting %s -> %s", url, redirect_location)
 
+        if retries.cache_response_body and response._body is None:
+            await response.read(cache_content=True)
         await response.drain_conn()
+        await retries.async_sleep_for_retry(response)
         return await self.urlopen(method, redirect_location, **kw)  # type: ignore[no-any-return]
 
     def __repr__(self) -> str:
