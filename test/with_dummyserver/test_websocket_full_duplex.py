@@ -9,7 +9,7 @@ from typing import Any, Iterator, Mapping
 
 import pytest
 
-from test.with_dummyserver.conftest import HTTP3Peer
+from test.with_dummyserver.conftest import HTTP2Peer, HTTP3Peer
 from test.with_dummyserver.websocket_helpers import (
     _connection,
     held_websocket_connection,
@@ -879,7 +879,7 @@ async def test_wsproto_internal_assertion_is_translated_and_closed(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("phase", ["closing-write", "shutdown"])
+@pytest.mark.parametrize("phase", ["closing-write", "fin", "shutdown"])
 async def test_websocket_close_tolerates_socket_failure(
     websocket_connection: Any, phase: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -888,6 +888,8 @@ async def test_websocket_close_tolerates_socket_failure(
         sock = conn.sock
         if phase == "closing-write":
             target, method = ws._dsa, "sendall"
+        elif phase == "fin":
+            target, method = ws._dsa, "_write"
         else:
             target, method = type(sock), "shutdown"
         original = getattr(target, method)
@@ -895,6 +897,8 @@ async def test_websocket_close_tolerates_socket_failure(
 
         def fail_once(*args: Any, **kwargs: Any) -> Any:
             nonlocal injected
+            if phase == "fin" and not args[-1]:
+                return original(*args, **kwargs)
             if not injected and (phase != "shutdown" or args[0] is sock):
                 injected = True
                 raise OSError("injected close failure")
@@ -903,6 +907,8 @@ async def test_websocket_close_tolerates_socket_failure(
         with monkeypatch.context() as failure:
             failure.setattr(target, method, fail_once)
             await call(ws.close)
+            if phase == "fin":
+                assert target.closed
         assert injected and ws.closed and conn.sock is None
 
 
@@ -1034,6 +1040,94 @@ async def test_close_frame_carries_a_valid_status_code(
         payload = bytes(byte ^ mask[i % 4] for i, byte in enumerate(masked))
         # RFC 6455 reserves 0-999. No status at all is fine, 1000 is a normal closure.
         assert payload[:2] in (b"", (1000).to_bytes(2, "big"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize(
+    "http2_peer,operation",
+    [
+        ("ws-reset", "read"),
+        ("ws-reset", "send"),
+        ("ws-reset", "close"),
+        ("ws-eof", "close"),
+    ],
+    indirect=["http2_peer"],
+)
+async def test_http2_websocket_transport_failure(
+    http2_peer: HTTP2Peer,
+    asynchronous: bool,
+    operation: str,
+    request: pytest.FixtureRequest,
+) -> None:
+    pytest.importorskip("wsproto")
+    from dummyserver.server import DEFAULT_CA
+    from urllib3 import AsyncHTTPSConnectionPool, HTTPSConnectionPool, HttpVersion
+    from urllib3.contrib.webextensions._async.ws import (
+        AsyncWebSocketExtensionFromMultiplexedHTTP,
+    )
+    from urllib3.contrib.webextensions.ws import WebSocketExtensionFromMultiplexedHTTP
+
+    async def call(fn: Any, *args: Any, **kwargs: Any) -> Any:
+        if asynchronous:
+            return await fn(*args, **kwargs)
+        return fn(*args, **kwargs)
+
+    reset = request.node.callspec.params["http2_peer"] == "ws-reset"
+    pool: Any = (AsyncHTTPSConnectionPool if asynchronous else HTTPSConnectionPool)(
+        "localhost",
+        http2_peer.port,
+        ca_certs=DEFAULT_CA,
+        resolver="in-memory://default?hosts=localhost:127.0.0.1",
+        disabled_svn={HttpVersion.h11, HttpVersion.h3},
+        background_watch_delay=None,
+        timeout=5,
+        retries=False,
+    )
+    ws: Any = (
+        AsyncWebSocketExtensionFromMultiplexedHTTP
+        if asynchronous
+        else WebSocketExtensionFromMultiplexedHTTP
+    )()
+    conn = None
+    try:
+        response = await call(
+            pool.request, "GET", "/", extension=ws, preload_content=False
+        )
+        dsa, police = ws._dsa, ws._police_officer
+        conn = response.connection
+        sock = conn.sock
+        if reset:
+            neighbour = await call(pool.request, "GET", "/other", preload_content=False)
+            assert neighbour.connection is conn
+        await call(ws.send_payload, b"x")
+        with pytest.raises(ProtocolError) as caught:
+            if operation == "read":
+                await call(ws.next_payload)
+            elif operation == "send":
+                await call(ws.send_payload, b"another")
+            else:
+                await call(ws.close)
+        if operation == "read":
+            assert "reset by remote peer" in str(caught.value)
+        else:
+            assert "flow control" in str(caught.value)
+        assert ws.closed and dsa.closed
+        assert ws._response is ws._police_officer is None
+        assert id(response) not in police._map
+        assert dsa._stream_id not in conn._pending_responses
+        await call(ws.close)
+        if reset:
+            assert not conn._protocol.has_pending_event(stream_id=dsa._stream_id)
+            assert await call(neighbour.read) == b"ok"
+            assert (await call(pool.request, "GET", "/next")).status == 200
+            assert conn.sock is sock and pool.num_connections == 1
+    finally:
+        if conn is not None and not ws.closed:
+            # A failed assertion can leave the peer waiting on an open tunnel.
+            await call(conn.close)
+            await call(ws.close)
+        await call(pool.close)
 
 
 @pytest.mark.asyncio

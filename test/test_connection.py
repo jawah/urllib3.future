@@ -49,6 +49,25 @@ def test_protocol_factory_missing_implementation() -> None:
     assert isinstance(exc.value.__cause__, ImportError)
 
 
+def test_http2_flow_control_after_peer_reset() -> None:
+    protocol = HTTP2ProtocolHyperImpl()
+    protocol.submit_headers(
+        1,
+        [
+            (b":method", b"GET"),
+            (b":scheme", b"https"),
+            (b":authority", b"localhost"),
+            (b":path", b"/"),
+        ],
+    )
+    # RST_STREAM(CANCEL) on stream 1.
+    protocol.bytes_received(bytes.fromhex("000004 03 00 00000001 00000008"))
+    assert protocol.has_pending_event(stream_id=1)
+    with pytest.raises(protocol.exceptions()):
+        protocol.should_wait_remote_flow_control(1, 1)
+    assert not protocol.has_pending_event(stream_id=1)
+
+
 @pytest.mark.skipif(
     sys.implementation.name == "pypy", reason="Known PyPy memoryview limitations"
 )

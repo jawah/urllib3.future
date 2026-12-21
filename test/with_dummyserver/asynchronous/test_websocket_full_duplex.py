@@ -872,7 +872,7 @@ async def test_wsproto_internal_assertion_is_translated_and_closed(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("phase", ["closing-write", "shutdown"])
+@pytest.mark.parametrize("phase", ["closing-write", "fin", "shutdown"])
 async def test_websocket_close_tolerates_socket_failure(
     async_websocket_connection: Any, phase: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -883,6 +883,8 @@ async def test_websocket_close_tolerates_socket_failure(
         sock = conn.sock
         if phase == "closing-write":
             target, method = ws._dsa, "sendall"
+        elif phase == "fin":
+            target, method = ws._dsa, "_write"
         else:
             target, method = type(sock), "shutdown"
         original = getattr(target, method)
@@ -890,6 +892,8 @@ async def test_websocket_close_tolerates_socket_failure(
 
         def fail_once(*args: Any, **kwargs: Any) -> Any:
             nonlocal injected
+            if phase == "fin" and not args[-1]:
+                return original(*args, **kwargs)
             if not injected and (phase != "shutdown" or args[0] is sock):
                 injected = True
                 raise OSError("injected close failure")
@@ -898,6 +902,8 @@ async def test_websocket_close_tolerates_socket_failure(
         with monkeypatch.context() as failure:
             failure.setattr(target, method, fail_once)
             await call(ws.close)
+            if phase == "fin":
+                assert target.closed
         assert injected and ws.closed and conn.sock is None
 
 

@@ -132,40 +132,41 @@ class AsyncWebSocketExtensionFromHTTP(AsyncExtensionFromHTTP):
         self._read_closed = True
         self._deflate.pending_text.clear()
         response, police = self._response, self._police_officer
-        if self._dsa is not None and police is not None:
-            try:
+        try:
+            if self._dsa is not None and police is not None:
                 async with police.borrow(response):
                     dsa = self._dsa
                     if dsa is None:
                         return
-                    if not self._remote_shutdown:
-                        try:
+                    try:
+                        if not self._remote_shutdown and dsa.writable():
                             data_to_send = self._protocol.send(
                                 CloseConnection(self._close_code)
                             )
                             await dsa.sendall(data_to_send)
-                        except (WebSocketProtocolError, OSError, AssertionError):
-                            pass
-                    try:
-                        await dsa.close()
-                    except (OSError, AssertionError):
+                    except (WebSocketProtocolError, OSError, AssertionError):
                         pass
+                    finally:
+                        try:
+                            await dsa.close()
+                        except (OSError, AssertionError):
+                            pass
                     if response is not None and response.version == 11:
                         # An H1 upgrade owns the transport. Removing it closes
                         # the socket and wakes socket and connection waiters.
                         await police.kill_cursor()
                     self._dsa = None
-            except UnavailableTraffic:
-                self._dsa = None
-        else:
+        except UnavailableTraffic:
+            pass
+        finally:
             self._dsa = None
-        if response is not None:
-            if police is not None:
-                police.forget(response)
-            else:
-                await response.close()  # Defensive: externally constructed responses may lack a TrafficPolice owner.
-        self._response = None
-        self._police_officer = None
+            self._response = None
+            self._police_officer = None
+            if response is not None:
+                if police is not None:
+                    police.forget(response)
+                else:
+                    await response.close()  # Defensive: externally constructed responses may lack a TrafficPolice owner.
 
     async def next_payload(self) -> str | bytes | None:
         """Unpack the next received message/payload from remote."""

@@ -1655,10 +1655,18 @@ class HfaceBackend(BaseBackend):
                 else:
                     self.sock.sendall(data_out)  # type: ignore[union-attr]
 
-        while (
-            self._protocol.should_wait_remote_flow_control(__stream_id, len(__buf))
-            is True
-        ):
+        while True:
+            try:
+                wait_for_credit = self._protocol.should_wait_remote_flow_control(
+                    __stream_id, len(__buf)
+                )
+            except self._protocol.exceptions() as exc:
+                raise ProtocolError(
+                    f"Failed to check flow control for stream {__stream_id}"
+                ) from exc
+            if wait_for_credit is not True:
+                break
+
             next_timer = self._protocol.next_timer() if _has_next_timer else None  # type: ignore[union-attr]
             sub = SubTimeout(self.sock, next_timer, send_pending)
             with sub:

@@ -233,24 +233,25 @@ class WebSocketExtensionFromHTTP(ExtensionFromHTTP):
         self._read_closed = True
         self._deflate.pending_text.clear()
         response, police = self._response, self._police_officer
-        if self._dsa is not None and police is not None:
-            try:
+        try:
+            if self._dsa is not None and police is not None:
                 with police.borrow(response) as conn:
                     dsa = self._dsa
                     if dsa is None:
                         return
-                    if not self._remote_shutdown:
-                        try:
+                    try:
+                        if not self._remote_shutdown and dsa.writable():
                             data_to_send = self._protocol.send(
                                 CloseConnection(self._close_code)
                             )
                             dsa.sendall(data_to_send)
-                        except (WebSocketProtocolError, OSError, AssertionError):
-                            pass
-                    try:
-                        dsa.close()
-                    except (OSError, AssertionError):
+                    except (WebSocketProtocolError, OSError, AssertionError):
                         pass
+                    finally:
+                        try:
+                            dsa.close()
+                        except (OSError, AssertionError):
+                            pass
                     if response is not None and response.version == 11:
                         # Wake the reader before closing its descriptor: macOS
                         # and DragonFly BSD can discard a pending poll/kqueue
@@ -266,17 +267,17 @@ class WebSocketExtensionFromHTTP(ExtensionFromHTTP):
                         with self._read_wait_lock:
                             police.kill_cursor()
                     self._dsa = None
-            except UnavailableTraffic:
-                self._dsa = None
-        else:
+        except UnavailableTraffic:
+            pass
+        finally:
             self._dsa = None
-        if response is not None:
-            if police is not None:
-                police.forget(response)
-            else:
-                response.close()  # Defensive: externally constructed responses may lack a TrafficPolice owner.
-        self._response = None
-        self._police_officer = None
+            self._response = None
+            self._police_officer = None
+            if response is not None:
+                if police is not None:
+                    police.forget(response)
+                else:
+                    response.close()  # Defensive: externally constructed responses may lack a TrafficPolice owner.
 
     def next_payload(self) -> str | bytes | None:
         """Unpack the next received message/payload from remote."""
