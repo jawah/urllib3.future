@@ -224,16 +224,13 @@ class GzipDecoder(ContentDecoder):
             self._unconsumed_tail = data = (
                 self._obj.unconsumed_tail or self._obj.unused_data
             )
-            if max_length > 0 and len(ret) >= max_length:
-                break
-
-            if not data:
-                return ret if isinstance(ret, bytes) else bytes(ret)
-            # When the end of a gzip member is reached, a new decompressor
-            # must be created for unused (possibly future) data.
-            if self._obj.eof:
+            # Switch members before returning even when the output limit is exact.
+            if data and self._obj.eof:
                 self._state = GzipDecoderState.OTHER_MEMBERS
                 self._obj = zlib.decompressobj(16 + zlib.MAX_WBITS)
+
+            if not data or (max_length > 0 and len(ret) >= max_length):
+                break
 
         return ret if isinstance(ret, bytes) else bytes(ret)
 

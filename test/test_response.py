@@ -361,6 +361,16 @@ class TestResponse:
 
         assert r.data == b"foofoofoo"
 
+    def test_gzip_read_at_member_boundary(self) -> None:
+        first, second = b"a" * 128, b"second"
+        data = gzip.compress(first) + gzip.compress(second)
+        response = HTTPResponse(
+            BytesIO(data), headers={"content-encoding": "gzip"}, preload_content=False
+        )
+        assert response.read(len(first)) == first
+        assert response.read(len(first)) == second
+        assert response.read() == b""
+
     def test_decode_gzip_error(self) -> None:
         fp = BytesIO(b"foo")
         with pytest.raises(DecodeError):

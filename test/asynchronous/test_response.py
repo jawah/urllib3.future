@@ -319,6 +319,18 @@ class TestAsyncResponse:
 
         assert await r.data == b"foofoofoo"
 
+    async def test_gzip_read_at_member_boundary(self) -> None:
+        first, second = b"a" * 128, b"second"
+        data = gzip.compress(first) + gzip.compress(second)
+        response = AsyncHTTPResponse(
+            _make_async_fp(data),
+            headers={"content-encoding": "gzip"},
+            preload_content=False,
+        )
+        assert await response.read(len(first)) == first
+        assert await response.read(len(first)) == second
+        assert await response.read() == b""
+
     async def test_decode_gzip_error(self) -> None:
         fp = _make_async_fp(b"foo")
         r = AsyncHTTPResponse(
