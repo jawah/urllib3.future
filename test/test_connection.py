@@ -8,6 +8,7 @@ from unittest import mock
 
 import pytest
 
+from urllib3._collections import HTTPHeaderDict
 from urllib3.backend import HttpVersion
 from urllib3.backend.hface import HfaceBackend
 from urllib3.connection import (  # type: ignore[attr-defined]
@@ -236,6 +237,27 @@ class TestConnection:
             conn._upgrade()
 
         probe.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "alt_svc, expected",
+        (
+            ('h3="foo"', None),
+            ('h3="443"', None),
+            ('h3="example.com:1:443"', None),
+            ('h3="foo", h3=":443"', ("", 443)),
+            ('h3="example.com:1:443", h3="example.com:8443"', ("example.com", 8443)),
+            ('h3=":443"', ("", 443)),
+        ),
+    )
+    def test_alt_svc_probe_skips_malformed_authority(
+        self, alt_svc: str, expected: tuple[str, int] | None
+    ) -> None:
+        conn = HfaceBackend("example.com")
+        conn._response = SimpleNamespace(  # type: ignore[assignment]
+            msg=HTTPHeaderDict({"alt-svc": alt_svc})
+        )
+
+        assert conn._HfaceBackend__altsvc_probe(svc="h3") == expected  # type: ignore[attr-defined]
 
     def test_match_hostname_no_cert(self) -> None:
         cert = None
