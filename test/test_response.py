@@ -17,6 +17,7 @@ import pytest
 
 from urllib3 import HTTPHeaderDict
 from urllib3.backend import LowLevelResponse
+from urllib3.backend._async import AsyncLowLevelResponse
 from urllib3.exceptions import (
     DecodeError,
     IncompleteRead,
@@ -1335,6 +1336,20 @@ class TestResponse:
 
         resp = HTTPResponse(fp, headers=headers, preload_content=False)
         assert resp.length_remaining is None
+
+    @pytest.mark.parametrize("response", [LowLevelResponse, AsyncLowLevelResponse])
+    def test_repeated_content_length(
+        self, response: type[LowLevelResponse] | type[AsyncLowLevelResponse]
+    ) -> None:
+        headers = HTTPHeaderDict()
+        headers.add("content-length", "3")
+        headers.add("content-length", "3")
+        assert response("GET", 200, 20, "OK", headers, None).length == 3
+
+        for value in ("3, 4", "3, ", "3, +3", "invalid"):
+            headers["content-length"] = value
+            with pytest.raises(InvalidHeader, match="Content-Length"):
+                response("GET", 200, 20, "OK", headers, None)
 
     def test_length_with_multiple_content_lengths(self) -> None:
         headers = {"content-length": "5, 5, 5"}

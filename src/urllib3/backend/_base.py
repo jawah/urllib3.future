@@ -14,7 +14,7 @@ if typing.TYPE_CHECKING:
     from .._typing import _TYPE_SOCKET_OPTIONS
     from ._async import AsyncLowLevelResponse
 
-from ..exceptions import IncompleteRead
+from ..exceptions import IncompleteRead, InvalidHeader
 from .._collections import HTTPHeaderDict
 from .._constant import (
     DEFAULT_BLOCKSIZE,
@@ -250,6 +250,18 @@ class DirectStreamAccess:
             self._read = None
 
 
+def _reconcile_content_length(value: str) -> int:
+    # RFC 9110 §8.6 permits identical, comma-separated decimal lengths.
+    fields = [field.strip(" \t") for field in value.split(",")]
+    if len(fields) > 1 and all(f.isascii() and f.isdecimal() for f in fields):
+        try:
+            (length,) = {int(f) for f in fields}
+            return length
+        except ValueError:
+            pass
+    raise InvalidHeader(f"Invalid Content-Length: {value}")
+
+
 class LowLevelResponse:
     """Implemented for backward compatibility purposes. It is there to impose http.client like
     basic response object. So that we don't have to change urllib3 tested behaviors."""
@@ -308,7 +320,11 @@ class LowLevelResponse:
 
         if not self.chunked:
             content_length = self.msg.get("content-length")
-            self.length = int(content_length) if content_length else None
+            if content_length is not None:
+                try:
+                    self.length = int(content_length)
+                except ValueError:
+                    self.length = _reconcile_content_length(content_length)
 
         #: not part of http.client but useful to track (raw) download speeds!
         self.data_in_count = 0

@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from ...exceptions import IncompleteRead
 from ..._collections import HTTPHeaderDict
 from ...contrib.ssa import AsyncSocket, SSLAsyncSocket
-from .._base import BaseBackend, ResponsePromise
+from .._base import BaseBackend, ResponsePromise, _reconcile_content_length
 
 try:
     from jh2._hazmat import _BytesQueueBuffer as BytesQueueBuffer  # type: ignore[import-untyped]
@@ -209,7 +209,11 @@ class AsyncLowLevelResponse:
 
         if not self.chunked:
             content_length = self.msg.get("content-length")
-            self.length = int(content_length) if content_length else None
+            if content_length is not None:
+                try:
+                    self.length = int(content_length)
+                except ValueError:
+                    self.length = _reconcile_content_length(content_length)
 
         #: not part of http.client but useful to track (raw) download speeds!
         self.data_in_count = 0
