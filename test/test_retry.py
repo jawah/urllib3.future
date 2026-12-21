@@ -242,6 +242,12 @@ class TestRetry:
         retry = retry.increment(method="GET")
         assert retry.get_backoff_time() == max_backoff
 
+    @pytest.mark.parametrize("factor, expected", [(0.0, 0), (0.25, 30), (1.0, 30)])
+    def test_backoff_overflow(self, factor: float, expected: float) -> None:
+        history = (RequestHistory("GET", "/", None, 503, None),) * 1025
+        retry = Retry(history=history, backoff_factor=factor, backoff_max=30)
+        assert retry.get_backoff_time() == expected
+
     def test_zero_backoff(self) -> None:
         retry = Retry()
         assert retry.get_backoff_time() == 0
