@@ -4,7 +4,9 @@ import asyncio
 import socket
 import ssl
 import sys
+import threading
 import typing
+from contextlib import contextmanager
 from pathlib import Path
 from time import monotonic
 from unittest.mock import Mock
@@ -42,6 +44,26 @@ from urllib3.contrib.masque._protocol import Capsules, Tunnel, _datagram, _heade
 from urllib3.contrib.masque._transport import SyncTransport, Transport
 from urllib3.util.ssltransport import SSLTransport
 from urllib3.util.url import parse_url
+
+
+@contextmanager
+def _relay_loop() -> typing.Iterator[asyncio.AbstractEventLoop]:
+    if sys.platform != "win32":
+        with run_loop_in_thread() as io_loop:
+            yield typing.cast(typing.Any, io_loop).asyncio_loop
+        return
+
+    # Sending to an expired client's UDP port can stop the Windows proactor
+    # from receiving further datagrams (CPython gh-127057).
+    loop = asyncio.SelectorEventLoop()
+    thread = threading.Thread(target=loop.run_forever)
+    thread.start()
+    try:
+        yield loop
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join()
+        loop.close()
 
 
 @pytest.fixture
@@ -222,8 +244,7 @@ def relay(
         )
         return server, forward
 
-    with run_loop_in_thread() as thread:
-        loop = typing.cast(typing.Any, thread).asyncio_loop
+    with _relay_loop() as loop:
         server, udp = asyncio.run_coroutine_threadsafe(start(), loop).result(10)
         try:
             port = server._transport.get_extra_info("sockname")[1]
