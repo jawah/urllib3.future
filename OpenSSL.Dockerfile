@@ -17,6 +17,8 @@ COPY ./test test/
 COPY ./dummyserver dummyserver/
 COPY ./ci ci/
 
-COPY noxfile.py LICENSE.txt pyproject.toml README.md hatch_build.py dev-requirements.txt mypy-requirements.txt urllib3_future.pth ./
+COPY noxfile.py LICENSE.txt pyproject.toml README.md dev-requirements.txt mypy-requirements.txt ./
+COPY hatch_build.py _urllib3_future_bootstrap.py urllib3_future.pth urllib3_future.start \
+    _urllib3_future_cleanup.noop-py urllib3_future_cleanup.noop-pth urllib3_future_cleanup.noop-start ./
 
 CMD nox -s test-3.7
