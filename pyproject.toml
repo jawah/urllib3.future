@@ -195,13 +195,19 @@ include = [
   "/traefik/patched.Dockerfile",
   "/traefik/haproxy.cfg",
   "/urllib3_future.pth",
+  "/urllib3_future.start",
+  "/_urllib3_future_bootstrap.py",
+  "/_urllib3_future_cleanup.noop-py",
+  "/urllib3_future_cleanup.noop-pth",
+  "/urllib3_future_cleanup.noop-start",
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = [
-    "src/urllib3",
-    "src/urllib3_future",
-]
+dev-mode-dirs = ["src"]
+only-include = ["src/urllib3"]
+
+[tool.hatch.build.targets.wheel.sources]
+"src/urllib3" = "urllib3_future"
 
 [tool.hatch.build.hooks.custom]
 

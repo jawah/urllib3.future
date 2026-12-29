@@ -1,0 +1,258 @@
+"""Undo a completed urllib3 2.x replacement once urllib3-future is gone.
+
+The installer removes the bootstrap and may remove every dependency of the
+fork. This hook uses only the standard library and removes its own startup
+files after recovery. Keep the usual startup path cheap.
+"""
+
+import os
+import sys
+from os.path import dirname, isdir, isfile, join, lexists
+
+SITE_PACKAGES = dirname(__file__)
+# pip can leave optimized bytecode in urllib3_future/ after uninstall.
+EXTENDED_INIT = join(SITE_PACKAGES, "urllib3_future", "__init__.py")
+UPSTREAM_PACKAGE = join(SITE_PACKAGES, "urllib3")
+STATE_DIR = join(SITE_PACKAGES, ".u3f")
+HOOKS = ("urllib3_future_cleanup.pth", "urllib3_future_cleanup.start")
+
+
+def cleanup() -> None:
+    """Wait for the bootstrap lock and recheck that the fork is gone."""
+    if lexists(EXTENDED_INIT) or SITE_PACKAGES not in sys.path:
+        return
+    try:
+        lock = checked_path(SITE_PACKAGES, ".u3f/lock")
+        with open(lock, "r+b" if sys.platform == "win32" else "rb") as file:
+            if sys.platform == "win32":
+                import msvcrt
+
+                msvcrt.locking(file.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(file.fileno(), fcntl.LOCK_EX)
+
+            if installed() or not any(
+                isfile(join(SITE_PACKAGES, name)) for name in HOOKS
+            ):
+                return
+            try:
+                restore()
+            except (ValueError, FileNotFoundError):
+                # Never overwrite local changes or substitute a different release.
+                pass
+            if not installed():
+                remove_hooks()
+    except (OSError, ValueError, ImportError):
+        # A read-only installation must not prevent Python startup.
+        return
+
+
+def installed() -> bool:
+    """An installer may remove the package before removing its metadata."""
+    return lexists(EXTENDED_INIT) or any(
+        name.startswith("urllib3_future-")
+        and name.endswith((".dist-info", ".egg-info"))
+        for name in os.listdir(SITE_PACKAGES)
+    )
+
+
+def checked_path(root: str, name: str) -> str:
+    """Keep package files inside their original directories."""
+    junction = getattr(os.path, "isjunction", None)
+    for part in name.split("/"):
+        if part in ("", ".", "..") or "\\" in part or ":" in part:
+            raise ValueError("Invalid path")
+        root = join(root, part)
+        if os.path.islink(root) or (junction and junction(root)):
+            raise ValueError("Unexpected link")
+    return root
+
+
+def inventory(record: bytes, package: str) -> "dict[str, str]":
+    """Read each package file's algorithm and digest from RECORD."""
+    import csv
+
+    files = {}
+    try:
+        rows = list(csv.reader(record.decode().splitlines(), strict=True))
+    except csv.Error as exc:
+        raise ValueError("Invalid RECORD") from exc
+    for path, digest, _ in rows:
+        directory, _, name = path.partition("/")
+        if directory != package or name.endswith((".pyc", ".pyo")):
+            continue
+        if name in files or not digest.startswith(("sha256=", "sha384=", "sha512=")):
+            raise ValueError("Invalid RECORD")
+        files[name] = digest
+    required = {"__init__.py", "_version.py", "exceptions.py", "poolmanager.py"}
+    if not required <= files.keys():
+        raise ValueError("Incomplete RECORD")
+    return files
+
+
+def matches(data: bytes, digest: str) -> bool:
+    """Check a file with the algorithm recorded by its own distribution."""
+    import hashlib
+    from base64 import urlsafe_b64encode
+
+    algorithm, _, expected = digest.partition("=")
+    actual = hashlib.new(algorithm, data).digest()
+    return urlsafe_b64encode(actual).decode().rstrip("=") == expected
+
+
+def read(path: str) -> bytes:
+    """Read the exact bytes that will be verified and restored."""
+    with open(path, "rb") as file:
+        return file.read()
+
+
+def restore() -> None:
+    """Restore only the saved release, checking all files before any writes."""
+    from base64 import urlsafe_b64decode
+    from hashlib import sha256
+
+    # A partial copy has no sync marker. A completed copy may still have
+    # a pending cleanup rename if the installer ran before the next startup.
+    pending = checked_path(STATE_DIR, "pending")
+    marker = checked_path(SITE_PACKAGES, "urllib3/.u3f_sync")
+    stamp = read(marker)
+    owner, _, record = stamp.partition(b"\n")
+    upstream = [
+        name
+        for name in os.listdir(SITE_PACKAGES)
+        if name.startswith("urllib3-") and name.endswith((".dist-info", ".egg-info"))
+    ]
+    if upstream != [owner.decode()] or not owner.startswith(b"urllib3-2."):
+        return
+    metadata = checked_path(SITE_PACKAGES, upstream[0] + "/RECORD")
+    original = read(metadata)
+    files = inventory(original, "urllib3")
+    generated = inventory(record, "urllib3_future")
+
+    # Match the snapshot key used by the bootstrap, including the file names.
+    hashes = sorted(
+        (name, urlsafe_b64decode(digest.partition("=")[2] + "==").hex())
+        for name, digest in files.items()
+    )
+    snapshot = checked_path(STATE_DIR, sha256(repr(hashes).encode()).hexdigest())
+    backup = checked_path(snapshot, "urllib3")
+    if os.listdir(snapshot) != ["urllib3"]:
+        raise ValueError("Unexpected snapshot contents")
+    for root, known in (
+        (backup, files.keys()),
+        (UPSTREAM_PACKAGE, files.keys() | generated.keys()),
+    ):
+        for directory, _, names in os.walk(root):
+            for name in names:
+                if name.endswith((".py", ".typed")):
+                    relative = os.path.relpath(join(directory, name), root)
+                    if relative.replace(os.sep, "/") not in known:
+                        raise ValueError("Unrecorded source")
+
+    changed = {}
+    for name in files.keys() | generated.keys():
+        path = checked_path(UPSTREAM_PACKAGE, name)
+        checked_path(dirname(path), "__pycache__")
+        if name in files:
+            data = read(checked_path(backup, name))
+            if not matches(data, files[name]):
+                raise ValueError("Modified backup")
+        elif not (name.endswith(".py") or os.path.basename(name) == "py.typed"):
+            raise ValueError("Unexpected file")
+        elif not lexists(path):
+            continue
+
+        # A prior attempt may have restored some files before interruption.
+        current = read(path)
+        if name in files and current == data:
+            continue
+        if name not in generated or not matches(current, generated[name]):
+            raise ValueError("Modified package")
+        if name in files:
+            changed[name] = data
+
+    # Package installers do not participate in the bootstrap lock.
+    if installed() or read(metadata) != original or read(marker) != stamp:
+        return
+    try:
+        for name in sorted(changed, key=lambda name: name == "__init__.py"):
+            replace(checked_path(UPSTREAM_PACKAGE, name), changed[name])
+        for name in generated.keys() - files.keys():
+            remove_module(checked_path(UPSTREAM_PACKAGE, name))
+        if isfile(pending):
+            os.unlink(pending)
+        os.unlink(marker)
+    except OSError:
+        # Fall back to the verified copy for this process on a read-only volume.
+        sys.path.insert(sys.path.index(SITE_PACKAGES), snapshot)
+        raise
+
+
+def replace(path: str, data: bytes) -> None:
+    """Publish a verified file atomically, leaving the backup intact."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory(dir=STATE_DIR) as directory:
+        staged = join(directory, "source")
+        with open(staged, "xb") as file:
+            file.write(data)
+        clear_bytecode(path)
+        os.replace(staged, path)
+
+
+def clear_bytecode(path: str) -> None:
+    """Remove cached copies of this module, including other Python versions."""
+    cache = checked_path(dirname(path), "__pycache__")
+    if path.endswith(".py") and isdir(cache):
+        prefix = os.path.basename(path)[:-3] + "."
+        for name in os.listdir(cache):
+            if name.startswith(prefix) and name.endswith(".pyc"):
+                os.unlink(join(cache, name))
+
+
+def remove_module(path: str) -> None:
+    """Remove a fork-only file and leave unrelated files alone."""
+    clear_bytecode(path)
+    if isfile(path):
+        os.unlink(path)
+    directory = dirname(path)
+    while directory != UPSTREAM_PACKAGE:
+        cache = checked_path(directory, "__pycache__")
+        if isdir(cache) and not os.listdir(cache):
+            os.rmdir(cache)
+        if not isdir(directory) or os.listdir(directory):
+            break
+        os.rmdir(directory)
+        directory = dirname(directory)
+
+
+def remove_hooks() -> None:
+    """Stop new startups from scheduling cleanup. Let existing readers finish."""
+    import atexit
+
+    # Another interpreter can have read .start but not yet imported this module.
+    # A running .pth file can also still be open on Windows.
+    atexit.register(remove_self, os.stat(__file__))
+    unlink_hooks()
+
+
+def unlink_hooks() -> None:
+    """Unlink only this hook's entry points."""
+    for name in HOOKS:
+        path = checked_path(SITE_PACKAGES, name)
+        if isfile(path):
+            os.unlink(path)
+
+
+def remove_self(source: os.stat_result) -> None:
+    """Remove this copy only if the process did not reinstall the fork."""
+    try:
+        if installed() or not os.path.samestat(source, os.stat(__file__)):
+            return
+        unlink_hooks()
+        clear_bytecode(__file__)
+        os.unlink(__file__)
+    except (OSError, ValueError):
+        pass
