@@ -32,7 +32,7 @@ from ..util.proxy import connection_requires_http_tunnel
 from ..util.request import NOT_FORWARDABLE_HEADERS
 from ..util.retry import Retry
 from ..util.traffic_police import UnavailableTraffic
-from ..util.url import Url, _encode_host, parse_extension, parse_url
+from ..util.url import _MASQUE_SCHEMES, Url, _encode_host, parse_extension, parse_url
 from .connectionpool import AsyncHTTPConnectionPool, AsyncHTTPSConnectionPool
 from .response import AsyncHTTPResponse
 
@@ -946,15 +946,12 @@ class AsyncProxyManager(AsyncPoolManager):
             str_proxy_url = proxy_url
         proxy = parse_url(str_proxy_url)
 
-        if proxy.scheme not in ("http", "https", "masque"):
+        if proxy.scheme not in ("http", "https", *_MASQUE_SCHEMES):
             raise ProxySchemeUnknown(proxy.scheme)
 
+        is_masque = proxy.scheme in _MASQUE_SCHEMES
         if not proxy.port:
-            port = (
-                443
-                if proxy.scheme == "masque"
-                else port_by_scheme.get(proxy.scheme, 80)
-            )
+            port = 443 if is_masque else port_by_scheme.get(proxy.scheme, 80)
             proxy = proxy._replace(port=port)
 
         self.proxy = proxy
@@ -973,7 +970,7 @@ class AsyncProxyManager(AsyncPoolManager):
 
         super().__init__(num_pools, headers, **connection_pool_kw)
 
-        if proxy.scheme == "masque":
+        if is_masque:
             try:
                 from ..contrib.masque import pool_classes
             except ImportError as e:
@@ -990,7 +987,7 @@ class AsyncProxyManager(AsyncPoolManager):
         pool_kwargs: dict[str, typing.Any] | None = None,
     ) -> AsyncHTTPConnectionPool:
         if scheme in {"https", "wss", "sse"} or (
-            self.proxy and self.proxy.scheme == "masque"
+            self.proxy and self.proxy.scheme in _MASQUE_SCHEMES
         ):
             return await super().connection_from_host(
                 host, port, scheme, pool_kwargs=pool_kwargs

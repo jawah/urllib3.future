@@ -295,8 +295,14 @@ Use ``masque://`` with :class:`~poolmanager.ProxyManager` or
     with urllib3.ProxyManager("masque://proxy.example") as proxy:
         response = proxy.request("GET", "https://example.org/")
 
-Each origin connection opens its own tunnel. The proxy resolves the target
-hostname. HTTP/1.1 and HTTP/2 use CONNECT. HTTP/3 uses CONNECT-UDP with the
+With ``masque://``, the proxy resolves the destination hostname.
+With ``masque+localdns://``, the manager uses its configured resolver and
+sends the destination IP address in the tunnel request. TLS and HTTP still
+use the original hostname. If local resolution fails, the request fails
+without asking the proxy to resolve the name.
+
+Each origin connection opens its own tunnel. HTTP/1.1 and HTTP/2 use CONNECT.
+HTTP/3 uses CONNECT-UDP with the
 ``/.well-known/masque/udp/{target_host}/{target_port}/`` template.
 The client uses HTTP Datagrams when negotiated and DATAGRAM capsules otherwise.
 

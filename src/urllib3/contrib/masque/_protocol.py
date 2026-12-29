@@ -222,6 +222,9 @@ class Tunnel:
         self.http = H3Connection(self.quic)
         self.stream: int | None = None
         self.native = False
+        self.status: int | None = None
+        self.more_targets = False
+        self.connect_by: float | None = None
         self.ready = self.eof = self.stopped = False
         self.reply_by: float | None = None
         self.capsules = Capsules()
@@ -275,7 +278,7 @@ class Tunnel:
             if event.stream_id != self.stream:
                 return
             if isinstance(event, h3_events.HeadersReceived):
-                status = int(dict(event.headers).get(b":status", b"0"))
+                status = self.status = int(dict(event.headers).get(b":status", b"0"))
                 if self.udp and status in (405, 501):
                     raise ConnectUDPUnsupported(
                         f"CONNECT-UDP rejected with status {status}"
@@ -383,6 +386,16 @@ class Tunnel:
         now = monotonic()
         if self.reply_by is not None:
             deadline = self.reply_by
+        elif (
+            self.more_targets
+            and not self.ready
+            and self.stream is not None
+            and deadline is not None
+        ):
+            # Reserve time for the next destination only once CONNECT is sent.
+            if self.connect_by is None:
+                self.connect_by = now + (deadline - now) / 2
+            deadline = self.connect_by
         if deadline is not None:
             if now >= deadline:
                 raise socket.timeout("MASQUE operation timed out")

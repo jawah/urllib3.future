@@ -22,6 +22,7 @@ from ...exceptions import (
     ProxySchemeUnknown,
     ProxySchemeUnsupported,
 )
+from ...util.ssl_ import is_ipaddress
 from ...util.url import Url
 from ..resolver._async.system import SystemResolver as AsyncSystemResolver
 from ..resolver.system import SystemResolver
@@ -39,9 +40,35 @@ class _Dial:
         self.conn = conn
         self.deadline = monotonic() + conn.timeout if conn.timeout is not None else None
         self.remaining: list[typing.Any] | None = None
+        self.targets: list[str] = []
+        if conn.proxy.scheme == "masque" or is_ipaddress(conn._dns_host.strip("[]")):
+            self.targets.append(conn._dns_host)
+
+    def resolve_target(self) -> typing.Any:
+        conn = self.conn
+        return conn._resolver.getaddrinfo(
+            conn._dns_host,
+            conn.port or conn.default_port,
+            conn._socket_family,
+            conn.socket_kind,
+        )
+
+    def set_targets(self, records: list[typing.Any]) -> None:
+        for record in records:
+            ip = record[4][0]
+            try:
+                socket.inet_pton(record[0], ip)
+            except OSError:
+                continue
+            if ip not in self.targets:
+                self.targets.append(ip)
+        if not self.targets:
+            raise socket.gaierror(f"No IP address for {self.conn._dns_host}")
 
     def next_address(self) -> list[typing.Any]:
-        return [self.remaining.pop(0)] if self.remaining else []
+        if self.deadline is not None and monotonic() >= self.deadline:
+            raise socket.timeout("MASQUE operation timed out")
+        return self.remaining[:1] if self.remaining else []
 
     def retry(self, sock: typing.Any, error: BaseException) -> bool:
         if sock is not None:
@@ -55,13 +82,20 @@ class _Dial:
         if (
             self.remaining
             and isinstance(error, OSError)
-            and (
-                sock is None
-                or (isinstance(sock, Transport) and sock.tunnel.reply_by is not None)
-            )
             and (self.deadline is None or monotonic() < self.deadline)
         ):
-            return True
+            tunnel = sock.tunnel if isinstance(sock, Transport) else None
+            if sock is None or (tunnel is not None and tunnel.reply_by is not None):
+                self.remaining.pop(0)
+                if self.remaining:
+                    return True
+            elif tunnel is not None and len(self.targets) > 1:
+                # Keep the working proxy address and try the next destination.
+                if tunnel.status in (502, 504) or (
+                    isinstance(error, socket.timeout) and tunnel.stream is not None
+                ):
+                    self.targets.pop(0)
+                    return True
         if isinstance(error, (OSError, QuicConnectionError, ValueError)):
             raise ProxyError("Unable to establish MASQUE tunnel", error) from error
         return False
@@ -69,6 +103,8 @@ class _Dial:
 
 class _ProxyResolver(_Dial, SystemResolver):
     def getaddrinfo(self, *args: typing.Any, **kwargs: typing.Any) -> list[typing.Any]:
+        if not self.targets:
+            self.set_targets(self.resolve_target())
         if self.remaining is None:
             self.remaining = list(self.conn._resolver.getaddrinfo(*args, **kwargs))
         return self.next_address()
@@ -78,6 +114,8 @@ class _AsyncProxyResolver(_Dial, AsyncSystemResolver):
     async def getaddrinfo(  # type: ignore[override]
         self, *args: typing.Any, **kwargs: typing.Any
     ) -> list[typing.Any]:
+        if not self.targets:
+            self.set_targets(await self.resolve_target())
         if self.remaining is None:
             self.remaining = list(
                 await self.conn._resolver.getaddrinfo(*args, **kwargs)
@@ -110,11 +148,12 @@ class _Route(typing.NamedTuple):
         tunnel = Tunnel(
             *self,
             sock.getpeername()[:2],
-            conn._dns_host,
+            dial.targets[0],
             conn.port or conn.default_port,
             conn.socket_kind == socket.SOCK_DGRAM,
         )
-        if dial.remaining:
+        tunnel.more_targets = len(dial.targets) > 1
+        if dial.remaining and len(dial.remaining) > 1:
             # Give a silent first hop one second, reserving time for the next IP.
             now = monotonic()
             tunnel.reply_by = now + (
@@ -194,7 +233,7 @@ class _Pool:
         _proxy_headers: typing.Mapping[str, str],
         **kwargs: typing.Any,
     ) -> None:
-        # Only the proxy may resolve the origin, including when racing addresses.
+        # The MASQUE dialer handles proxy and destination addresses separately.
         kwargs["happy_eyeballs"] = False
         disabled = set(kwargs.get("disabled_svn") or ())
         if tunnel_connection_class() is None:
@@ -233,14 +272,14 @@ def pool_classes(
         or not hasattr(QuicConnection, "get_send_buffer_size")
         or not hasattr(QuicConnection, "receive_many_datagrams")
     ):
-        raise ProxySchemeUnknown("masque")
+        raise ProxySchemeUnknown(proxy.scheme)
     if (
         not proxy.host
         or proxy.path not in ("", None, "/")
         or proxy.query
         or proxy.fragment
     ):
-        raise ValueError("Expected masque://hostname[:port]")
+        raise ValueError(f"Expected {proxy.scheme}://hostname[:port]")
     if config.use_forwarding_for_https:
         raise ValueError("MASQUE requires tunneling for HTTPS")
     if asynchronous:

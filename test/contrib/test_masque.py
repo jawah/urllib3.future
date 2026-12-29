@@ -112,12 +112,20 @@ def relay(
                         frame.stream_id, [(b":status", b"407")], end_stream=True
                     )
                     return
+                if fields[b":authority"] == b"192.0.2.1:80":
+                    self.http.send_headers(
+                        frame.stream_id, [(b":status", b"502")], end_stream=True
+                    )
+                    return
+                if fields[b":authority"] == b"192.0.2.2:80":
+                    return  # The proxy never answers this CONNECT.
                 self.datagrams = b":protocol" in fields
                 if self.datagrams and b"tcp-only" in fields:
                     self.http.send_headers(
                         frame.stream_id, [(b":status", b"501")], end_stream=True
                     )
                     return
+                self.check_host = fields[b":authority"].startswith(b"[2001:db8::1]")
                 self.secure = fields[b":authority"].endswith(b":443")
                 self.http.send_headers(
                     frame.stream_id,
@@ -145,6 +153,11 @@ def relay(
                         for event in self.h2.receive_data(self.data):
                             if isinstance(event, RequestReceived):
                                 assert b"proxy-authorization" not in dict(event.headers)
+                                if self.check_host:
+                                    assert (
+                                        dict(event.headers)[b":authority"].rstrip(b".")
+                                        == b"origin.invalid"
+                                    )
                                 self.h2.send_headers(
                                     event.stream_id, [(b":status", b"200")]
                                 )
@@ -164,6 +177,8 @@ def relay(
                 if b"\r\n\r\n" in self.data:
                     assert self.data.startswith(b"GET / HTTP/1.1")
                     assert b"proxy-authorization" not in self.data.lower()
+                    if self.check_host:
+                        assert b"host: origin.invalid" in self.data.lower()
                     response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
                     if self.secure:
                         self.tls.write(response)
@@ -233,6 +248,7 @@ def relay(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("local_dns", [False, True])
 @pytest.mark.parametrize(
     "version,relay",
     [
@@ -248,6 +264,7 @@ async def test_proxy(
     relay: tuple[str, str, list[dict[bytes, bytes]]],
     version: HttpVersion | None,
     asynchronous: bool,
+    local_dns: bool,
 ) -> None:
     if version == HttpVersion.h3 and _protocol.tunnel_connection_class() is None:
         pytest.skip("qh3 lacks configurable receive MTU")
@@ -262,6 +279,11 @@ async def test_proxy(
         disabled_svn=set(HttpVersion) - {version or HttpVersion.h11},
         happy_eyeballs=True,
     )
+    if local_dns:
+        url = url.replace("masque://127.0.0.1", "masque+localdns://proxy.invalid")
+        params["resolver"] = (
+            "in-memory://default?hosts=proxy.invalid:127.0.0.1,origin.invalid.:2001:db8::1"
+        )
     expected = {HttpVersion.h3: 30, HttpVersion.h2: 20, HttpVersion.h11: 11}[
         version or HttpVersion.h11
     ]
@@ -279,16 +301,76 @@ async def test_proxy(
                 assert r.version == expected
     assert seen[0][b":method"] == b"CONNECT"
     if version == HttpVersion.h3:
-        assert seen[0][b":path"] == b"/.well-known/masque/udp/origin.invalid./443/"
+        host = b"2001%3Adb8%3A%3A1" if local_dns else b"origin.invalid."
+        assert seen[0][b":path"] == b"/.well-known/masque/udp/" + host + b"/443/"
+        assert seen[1][b":authority"].rstrip(b".") == b"origin.invalid"
         assert seen[0][b":protocol"] == b"connect-udp"
         assert len(seen) == 3
         assert all(b"proxy-authorization" not in h for h in seen[1:])
     else:
         assert len(seen) == 1
-        assert seen[0][b":authority"] == (
-            b"origin.invalid.:443" if version else b"origin.invalid.:80"
-        )
+        host = b"[2001:db8::1]" if local_dns else b"origin.invalid."
+        assert seen[0][b":authority"] == host + (b":443" if version else b":80")
         assert b":path" not in seen[0] and b":scheme" not in seen[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("case", ["fallback", "no_address", "literal", "denied"])
+async def test_local_dns(
+    relay: tuple[str, str, list[dict[bytes, bytes]]], asynchronous: bool, case: str
+) -> None:
+    url, ca, seen = relay
+    url = url.replace("masque://127.0.0.1", "masque+localdns://proxy.invalid")
+    records = (
+        "origin.invalid:192.0.2.1,origin.invalid:192.0.2.2,origin.invalid:192.0.2.3"
+    )
+    if case == "no_address":
+        records = "origin.invalid:invalid.invalid"
+    opts: dict[str, typing.Any] = dict(
+        resolver="in-memory://default?hosts=proxy.invalid:127.0.0.1," + records,
+        proxy_headers={}
+        if case == "denied"
+        else {"Proxy-Authorization": "Bearer test"},
+        proxy_ssl_context=ssl.create_default_context(cafile=ca),
+        retries=False,
+        timeout=1,
+    )
+    target = "http://192.0.2.3/" if case == "literal" else "http://origin.invalid/"
+    error = {"no_address": "No IP address", "denied": "407"}.get(case)
+    if asynchronous:
+        async with urllib3.AsyncProxyManager(url, **opts) as apm:
+            if error:
+                with pytest.raises(ProxyError, match=error):
+                    await apm.request("GET", target)
+            else:
+                assert (await apm.request("GET", target)).status == 200
+    else:
+        with urllib3.ProxyManager(url, **opts) as pm:
+            if error:
+                with pytest.raises(ProxyError, match=error):
+                    pm.request("GET", target)
+            else:
+                assert pm.request("GET", target).status == 200
+    assert [h[b":authority"] for h in seen] == {
+        "fallback": [b"192.0.2.1:80", b"192.0.2.2:80", b"192.0.2.3:80"],
+        "no_address": [],
+        "literal": [b"192.0.2.3:80"],
+        "denied": [b"192.0.2.1:80"],
+    }[case]
+
+
+def test_local_dns_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = iter([0.0, 5.0])
+    monkeypatch.setattr("urllib3.contrib.masque.monotonic", lambda: next(clock, 5.0))
+    with urllib3.ProxyManager(
+        "masque+localdns://proxy.invalid",
+        resolver="in-memory://default?hosts=proxy.invalid:127.0.0.1,origin.invalid:192.0.2.1",
+        timeout=1,
+        retries=False,
+    ) as pm:
+        with pytest.raises(ProxyError, match="timed out"):
+            pm.request("GET", "http://origin.invalid/")
 
 
 @pytest.mark.asyncio
@@ -389,6 +471,11 @@ def test_tunnel_headers() -> None:
         _headers(proxy, {":authority": "evil.invalid"}, "origin.invalid", 443, True)
     with pytest.raises(ValueError):
         _headers(proxy, {"X-Header": "a\r\nb"}, "origin.invalid", 443, True)
+
+
+def test_local_proxy_url() -> None:
+    with urllib3.ProxyManager("MASQUE+LOCALDNS://PrOxY.invalid") as pm:
+        assert pm.proxy == parse_url("masque+localdns://proxy.invalid:443")
 
 
 def test_invalid_proxy(monkeypatch: pytest.MonkeyPatch) -> None:

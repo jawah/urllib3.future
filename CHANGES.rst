@@ -2,9 +2,10 @@
 =====================
 
 - Added MASQUE proxy support to ``ProxyManager`` and ``AsyncProxyManager``.
-  Use ``masque://`` to connect to the proxy over HTTP/3. The proxy resolves
-  the destination hostname and tunnels HTTP/1.1 and HTTP/2 over ``CONNECT``
-  or HTTP/3 over ``CONNECT-UDP``.
+  Use ``masque://`` to let the proxy resolve the destination hostname or
+  ``masque+localdns://`` to use the client's resolver. Both connect to the
+  proxy over HTTP/3 and tunnel HTTP/1.1 and HTTP/2 over ``CONNECT`` or
+  HTTP/3 over ``CONNECT-UDP``.
 - Raised the minimum supported version of ``qh3`` from 1.5.4 to 2.1.0 for MASQUE proxies.
 - Added ``ConnectionInfo.full_chain_certificates_der`` and
   ``ConnectionInfo.full_chain_certificate_dict`` to expose the certificate

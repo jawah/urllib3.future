@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import typing
 
-from .url import Url
+from .url import _MASQUE_SCHEMES, Url
 
 if typing.TYPE_CHECKING:
     from .._typing import ProxyConfig
@@ -27,7 +27,7 @@ def connection_requires_http_tunnel(
     if proxy_url is None:
         return False
 
-    if proxy_url.scheme == "masque":
+    if proxy_url.scheme in _MASQUE_SCHEMES:
         return True
 
     # HTTP destinations use forwarding with traditional proxies.
