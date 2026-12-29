@@ -351,6 +351,25 @@ class TestSSL:
         context.load_default_certs.assert_not_called()
         context.set_ciphers.assert_not_called()
 
+    @pytest.mark.parametrize("ciphers", [None, MOZ_INTERMEDIATE_CIPHERS])
+    def test_recommended_ciphers_preserve_utls_profile(
+        self, monkeypatch: pytest.MonkeyPatch, ciphers: str | None
+    ) -> None:
+        context = mock.Mock(options=0)
+        context.cert_store_stats.return_value = {"x509_ca": 1}
+        monkeypatch.setattr(ssl_, "BACKEND", "utls")
+        monkeypatch.setattr(ssl_, "IS_NONSTDLIB", True)
+        monkeypatch.setattr(ssl_, "SSLContext", lambda protocol: context)
+
+        ssl_.ssl_wrap_socket(mock.Mock(), ciphers=ciphers, use_recommended_ciphers=True)
+
+        if ciphers is None:
+            context.set_fingerprint.assert_called_once_with("chrome:stable")
+            context.set_ciphers.assert_not_called()
+        else:
+            context.set_fingerprint.assert_not_called()
+            context.set_ciphers.assert_called_with(ciphers)
+
     def test_wrap_socket_given_ca_certs_no_load_default_certs(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

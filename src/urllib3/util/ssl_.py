@@ -22,7 +22,7 @@ from ..contrib.imcc import load_cert_chain as _ctx_load_cert_chain
 from ..exceptions import ProxySchemeUnsupported, SSLError
 from .url import _BRACELESS_IPV6_ADDRZ_RE, _IPV4_RE
 
-from ..contrib.anytls import ssl, IS_NONSTDLIB, stdlib_ssl
+from ..contrib.anytls import BACKEND, ssl, IS_NONSTDLIB, stdlib_ssl
 
 if typing.TYPE_CHECKING:
     from ssl import VerifyMode
@@ -746,7 +746,13 @@ def ssl_wrap_socket(
     """
     context = ssl_context
     cache_disabled: bool = context is not None
-    if context is None and use_recommended_ciphers and ciphers is None:
+    # An explicit cipher list disables utls profile selection.
+    if (
+        context is None
+        and use_recommended_ciphers
+        and ciphers is None
+        and (ssl_backend or BACKEND) != "utls"
+    ):
         ciphers = MOZ_INTERMEDIATE_CIPHERS
 
     with _SSLContextCache.lock(
