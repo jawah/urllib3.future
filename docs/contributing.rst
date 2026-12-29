@@ -37,8 +37,9 @@ Nox installs the dependencies and the local package in a separate environment
 for each session. This matters because the distribution is named
 ``urllib3-future`` but normally provides the ``urllib3`` import namespace.
 Run tests through Nox to exercise the checkout with its intended dependencies.
-Edit ``src/urllib3/``; the build hook generates the ``urllib3_future`` copy.
-See :doc:`cohabitation` for the alternative installation mode.
+Edit ``src/urllib3/``. The wheel packages it as ``urllib3_future/``, and the
+default startup hook creates or repairs ``urllib3/``. See :doc:`cohabitation`
+for the alternatives.
 
 Finding the relevant code
 -------------------------
