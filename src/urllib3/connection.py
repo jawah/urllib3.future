@@ -733,10 +733,12 @@ class HTTPSConnection(HTTPConnection):
         if ssl_context is not None:
             ssl_context = convert_ssl_ctx_nonstdlib(ssl_context)
 
-        if not is_capable_for_quic(ssl_context, ssl_maximum_version):
-            if disabled_svn is None:
-                disabled_svn = set()
-
+        if (
+            (proxy is not None and proxy.scheme not in _MASQUE_SCHEMES)
+            or HttpVersion.h3 not in self.supported_svn
+            or not is_capable_for_quic(ssl_context, ssl_maximum_version)
+        ):
+            disabled_svn = set(disabled_svn or ())
             disabled_svn.add(HttpVersion.h3)
 
         super().__init__(

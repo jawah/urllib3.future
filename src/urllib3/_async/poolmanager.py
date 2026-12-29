@@ -345,11 +345,7 @@ class AsyncPoolManager(AsyncRequestMethods):
                 supported_svn = extension.supported_svn()
 
                 # Keep extension restrictions local to this pool.
-                disabled_svn = (
-                    set(request_context["disabled_svn"])
-                    if "disabled_svn" in request_context
-                    else set()
-                )
+                disabled_svn = set(request_context.get("disabled_svn") or ())
 
                 if len(supported_svn) != 3:
                     if HttpVersion.h11 not in supported_svn:

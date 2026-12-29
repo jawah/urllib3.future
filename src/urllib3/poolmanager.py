@@ -179,7 +179,7 @@ def _default_key_normalizer(
         if key in context and context[key] is not None:
             context[key] = frozenset(context[key].items())
 
-    if "disabled_svn" in context:
+    if context.get("disabled_svn") is not None:
         context["disabled_svn"] = frozenset(context["disabled_svn"])
 
     # The socket_options key may be a list and needs to be transformed into a
@@ -511,11 +511,7 @@ class PoolManager(RequestMethods):
                 supported_svn = extension.supported_svn()
 
                 # Keep extension restrictions local to this pool.
-                disabled_svn = (
-                    set(request_context["disabled_svn"])
-                    if "disabled_svn" in request_context
-                    else set()
-                )
+                disabled_svn = set(request_context.get("disabled_svn") or ())
 
                 if len(supported_svn) != 3:
                     if HttpVersion.h11 not in supported_svn:
@@ -1144,11 +1140,6 @@ class ProxyManager(PoolManager):
         connection_pool_kw["_proxy"] = self.proxy
         connection_pool_kw["_proxy_headers"] = self.proxy_headers
         connection_pool_kw["_proxy_config"] = self.proxy_config
-
-        if not is_masque:
-            connection_pool_kw["disabled_svn"] = set(
-                connection_pool_kw.get("disabled_svn") or ()
-            ) | {HttpVersion.h3}
 
         super().__init__(num_pools, headers, **connection_pool_kw)
 

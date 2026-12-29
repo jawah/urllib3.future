@@ -5,7 +5,10 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from urllib3 import AsyncProxyManager, HttpVersion
+from urllib3._async.connection import AsyncHTTPSConnection
 from urllib3.backend import ResponsePromise
+from urllib3.connection import HTTPSConnection
 from urllib3.connectionpool import HTTPConnectionPool
 from urllib3.exceptions import MaxRetryError, NewConnectionError, ProxyError
 from urllib3.poolmanager import ProxyManager
@@ -20,6 +23,36 @@ if typing.TYPE_CHECKING:
 
 
 class TestProxyManager:
+    @pytest.mark.parametrize("connection", [HTTPSConnection, AsyncHTTPSConnection])
+    def test_proxy_without_pool_disables_http3(
+        self, connection: type[HTTPSConnection] | type[AsyncHTTPSConnection]
+    ) -> None:
+        disabled = {HttpVersion.h2}
+        conn = connection(
+            "proxy.test", proxy=parse_url("https://proxy.test"), disabled_svn=disabled
+        )
+        assert conn.disabled_svn == {HttpVersion.h2, HttpVersion.h3}
+        assert disabled == {HttpVersion.h2}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("scheme", ["http", "https"])
+    async def test_pool_options_cannot_enable_http3(self, scheme: str) -> None:
+        proxy = f"{scheme}://proxy.test:8080"
+        target = "https://origin.test/"
+        options = {"disabled_svn": {HttpVersion.h2}}
+        with ProxyManager(proxy, disabled_svn=None) as pm:
+            assert pm.connection_from_url(target).conn_kw["disabled_svn"] == {
+                HttpVersion.h3
+            }
+            pool = pm.connection_from_url(target, pool_kwargs=options)
+            assert pool.conn_kw["disabled_svn"] == {HttpVersion.h2, HttpVersion.h3}
+        async with AsyncProxyManager(proxy, disabled_svn=None) as apm:
+            default = await apm.connection_from_url(target)
+            assert default.conn_kw["disabled_svn"] == {HttpVersion.h3}
+            other = await apm.connection_from_url(target, pool_kwargs=options)
+            assert other.conn_kw["disabled_svn"] == {HttpVersion.h2, HttpVersion.h3}
+        assert options["disabled_svn"] == {HttpVersion.h2}
+
     @pytest.mark.parametrize(
         "proxy_scheme, scheme",
         [("http", "http"), ("https", "http"), ("https", "https")],

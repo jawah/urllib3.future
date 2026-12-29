@@ -29,6 +29,8 @@
 - Fixed ``ConnectionInfo.destination_address`` returning ``None`` for synchronous
   HTTPS requests through an HTTPS proxy. It now reports the proxy's IP
   address and port, matching asyncio.
+- Fixed automatic HTTP/3 upgrades through HTTP, HTTPS and SOCKS proxies
+  that could cause failed handshakes and unnecessary retries.
 - Fixed connection pools discarding healthy HTTP/3 connections when a QUIC path
   MTU probe left a pending ``EMSGSIZE`` socket error.
 - Restored the default ``chrome:stable`` profile for synchronous Niquests

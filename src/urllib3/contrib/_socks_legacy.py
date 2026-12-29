@@ -158,7 +158,7 @@ class SOCKSConnection(HTTPConnection):
 # correctly set to either the Verified or Unverified form by that module. This
 # means the SOCKSHTTPSConnection will automatically be the correct type.
 class SOCKSHTTPSConnection(SOCKSConnection, HTTPSConnection):
-    pass
+    supported_svn = [HttpVersion.h11, HttpVersion.h2]
 
 
 class SOCKSHTTPConnectionPool(HTTPConnectionPool):
@@ -219,11 +219,6 @@ class SOCKSProxyManager(PoolManager):
             "rdns": rdns,
         }
         connection_pool_kw["_socks_options"] = socks_options
-
-        if "disabled_svn" not in connection_pool_kw:
-            connection_pool_kw["disabled_svn"] = set()
-
-        connection_pool_kw["disabled_svn"].add(HttpVersion.h3)
 
         super().__init__(num_pools, headers, **connection_pool_kw)
 
