@@ -26,8 +26,18 @@ def cleanup() -> None:
         with open(lock, "r+b" if sys.platform == "win32" else "rb") as file:
             if sys.platform == "win32":
                 import msvcrt
+                import time
 
-                msvcrt.locking(file.fileno(), msvcrt.LK_LOCK, 1)
+                # LK_LOCK retries only once per second.
+                deadline = time.monotonic() + 10
+                while True:
+                    try:
+                        msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except PermissionError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.01)
             else:
                 import fcntl
 

@@ -523,9 +523,19 @@ def acquire_lock(fd: int) -> None:
     """Hold the repair lock until the caller closes the file."""
     if sys.platform == "win32":
         import msvcrt
+        import time
 
         os.lseek(fd, 0, os.SEEK_SET)
-        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+        # LK_LOCK retries only once per second.
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                return
+            except PermissionError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
     else:
         import fcntl
 
