@@ -21,6 +21,7 @@ from ...exceptions import (
     ProxyError,
     ProxySchemeUnknown,
     ProxySchemeUnsupported,
+    SSLError,
 )
 from ...util.ssl_ import is_ipaddress
 from ...util.url import Url
@@ -96,7 +97,7 @@ class _Dial:
                 ):
                     self.targets.pop(0)
                     return True
-        if isinstance(error, (OSError, QuicConnectionError, ValueError)):
+        if isinstance(error, (OSError, QuicConnectionError, SSLError, ValueError)):
             raise ProxyError("Unable to establish MASQUE tunnel", error) from error
         return False
 

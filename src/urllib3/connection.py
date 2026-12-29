@@ -45,6 +45,7 @@ from .exceptions import (
     NewConnectionError,
     ProxyError,
     ResponseNotReady,
+    SSLError,
 )
 from .util import SKIP_HEADER, SKIPPABLE_HEADERS
 from .util.request import body_to_chunks
@@ -60,7 +61,7 @@ from .util.ssl_ import (
     ssl_wrap_socket,
 )
 from .util.ssl_match_hostname import CertificateError, match_hostname
-from .util.url import Url
+from .util.url import _MASQUE_SCHEMES, Url
 from .util.socket_state import is_established
 
 # Not a no-op, we're adding this to the namespace so it can be imported.
@@ -1131,7 +1132,14 @@ def _match_hostname(
         raise
 
 
-def _wrap_proxy_error(err: Exception, proxy_scheme: str | None) -> ProxyError:
+def _wrap_proxy_error(
+    err: Exception, proxy_scheme: str | None
+) -> ProxyError | SSLError:
+    # MASQUE wraps proxy TLS failures when opening the tunnel. An origin TLS
+    # alert can close HTTP/3 and clear has_connected_to_proxy before we get here.
+    if proxy_scheme in _MASQUE_SCHEMES and isinstance(err, SSLError):
+        return err
+
     # Look for the phrase 'wrong version number', if found
     # then we should warn the user that we're very sure that
     # this proxy is HTTP-only and they have a configuration issue.

@@ -22,7 +22,12 @@ from dummyserver.server import run_loop_in_thread
 from urllib3 import HttpVersion
 from urllib3._typing import ProxyConfig
 from urllib3.backend.hface import _HAS_HTTP3_SUPPORT
-from urllib3.exceptions import ProxyError, ProxySchemeUnknown, ProxySchemeUnsupported
+from urllib3.exceptions import (
+    ProxyError,
+    ProxySchemeUnknown,
+    ProxySchemeUnsupported,
+    SSLError,
+)
 
 if not _HAS_HTTP3_SUPPORT():
     pytest.skip("HTTP/3 unavailable", allow_module_level=True)
@@ -212,6 +217,9 @@ def relay(
         peer: Peer
 
         def datagram_received(self, data: bytes, addr: typing.Any) -> None:
+            # A TLS alert can close the tunnel before the last datagram arrives.
+            if self.peer._quic._close_event is not None:
+                return
             if use_capsules:
                 capsule = (
                     b"\x00" + (0x4001 + len(data)).to_bytes(2, "big") + b"\x00" + data
@@ -463,6 +471,33 @@ def test_proxy_identity(
         with pytest.raises(ProxyError):
             pm.request("GET", "http://origin.invalid/")
     assert not seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_http3_origin_certificate_error(
+    relay: tuple[str, str, list[dict[bytes, bytes]]], asynchronous: bool
+) -> None:
+    if _protocol.tunnel_connection_class() is None:
+        pytest.skip("qh3 lacks configurable receive MTU")
+    proxy, ca, seen = relay
+    opts: dict[str, typing.Any] = dict(
+        proxy_headers={"Proxy-Authorization": "Bearer test"},
+        proxy_ssl_context=ssl.create_default_context(cafile=ca),
+        ca_certs=ca,
+        disabled_svn={HttpVersion.h11, HttpVersion.h2},
+        retries=False,
+        timeout=3,
+    )
+    target = "https://wrong.invalid/"
+    with pytest.raises(SSLError):
+        if asynchronous:
+            async with urllib3.AsyncProxyManager(proxy, **opts) as apm:
+                await apm.request("GET", target)
+        else:
+            with urllib3.ProxyManager(proxy, **opts) as pm:
+                pm.request("GET", target)
+    assert [headers.get(b":protocol") for headers in seen] == [b"connect-udp"]
 
 
 def test_capsules() -> None:
@@ -724,13 +759,18 @@ async def test_tunnel_tls_eof() -> None:
     obj.getpeercert.assert_called_once_with(True)
 
 
-def test_failed_setup_closes_socket(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "error, expected", [(RuntimeError, RuntimeError), (SSLError, ProxyError)]
+)
+def test_failed_setup_closes_socket(
+    monkeypatch: pytest.MonkeyPatch, error: type[Exception], expected: type[Exception]
+) -> None:
     def failed(*args: typing.Any) -> None:
-        raise RuntimeError("interrupted")
+        raise error("interrupted")
 
     monkeypatch.setattr("urllib3.contrib.masque._Route.tunnel", failed)
     with urllib3.ProxyManager("masque://127.0.0.1:443", retries=False) as pm:
-        with pytest.raises(RuntimeError, match="interrupted"):
+        with pytest.raises(expected, match="interrupted"):
             pm.request("GET", "https://origin.invalid/")
 
 
