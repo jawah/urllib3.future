@@ -29,8 +29,8 @@
 - Fixed ``ConnectionInfo.destination_address`` returning ``None`` for synchronous
   HTTPS requests through an HTTPS proxy. It now reports the proxy's IP
   address and port, matching asyncio.
-- Fixed connection pools discarding healthy HTTP/3 connections and MASQUE
-  tunnels when a QUIC path MTU probe left a pending ``EMSGSIZE`` socket error.
+- Fixed connection pools discarding healthy HTTP/3 connections when a QUIC path
+  MTU probe left a pending ``EMSGSIZE`` socket error.
 - Restored the default ``chrome:stable`` profile for synchronous Niquests
   requests using ``utls``.
 - Fixed DNS-over-HTTPS resolvers configured with ``?hosts=...`` raising
