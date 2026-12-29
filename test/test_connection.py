@@ -516,6 +516,19 @@ class TestConnection:
         context.wrap_socket.return_value.close.assert_called_once_with()
 
 
+def test_socket_state_ignores_pending_mtu_error_only_on_udp() -> None:
+    import errno
+
+    from urllib3.util.socket_state import is_established
+
+    sock = mock.Mock(spec=socket.socket, type=socket.SOCK_DGRAM)
+    sock.getsockopt.side_effect = [errno.EMSGSIZE, errno.ECONNREFUSED, errno.EMSGSIZE]
+    assert is_established(sock)
+    assert not is_established(sock)
+    sock.type = socket.SOCK_STREAM
+    assert not is_established(sock)
+
+
 def test_socket_state_detects_refused_connection() -> None:
     import errno
 
