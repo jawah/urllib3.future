@@ -97,6 +97,9 @@ class SSLTransport:
     def fileno(self) -> int:
         return self.socket.fileno()
 
+    def getpeername(self) -> typing.Any:
+        return self.socket.getpeername()
+
     @property
     def type(self) -> socket.SocketKind:
         return self.socket.type

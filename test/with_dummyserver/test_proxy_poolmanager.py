@@ -91,9 +91,17 @@ class TestHTTPProxyManager(HTTPDummyProxyTestCase):
             assert r.status == 200
 
     def test_https_proxy(self) -> None:
+        addresses: list[tuple[str, int] | None] = []
         with proxy_from_url(self.https_proxy_url, ca_certs=DEFAULT_CA) as https:
-            r = https.request("GET", f"{self.https_url}/")
+            r = https.request(
+                "GET",
+                f"{self.https_url}/",
+                on_post_connection=lambda ci: addresses.append(ci.destination_address),
+            )
             assert r.status == 200
+            assert addresses[0] is not None
+            assert ipaddress.ip_address(addresses[0][0]).is_loopback
+            assert addresses[0][1] == self.https_proxy_port
 
             r = https.request("GET", f"{self.http_url}/")
             assert r.status == 200

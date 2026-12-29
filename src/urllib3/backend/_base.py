@@ -60,7 +60,7 @@ class ConnectionInfo:
             dict[str, int | tuple[tuple[str, str], ...] | tuple[str, ...] | str] | None
         ) = None
 
-        #: The IP address used to reach the remote peer (not the proxy), that was yield by your resolver.
+        #: The socket peer's IP address and port, which may be the proxy's.
         self.destination_address: tuple[str, int] | None = None
 
         #: The TLS cipher used to secure the exchanges (not the proxy)

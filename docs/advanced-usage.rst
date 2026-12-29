@@ -1004,8 +1004,10 @@ Here is a basic example on how to inspect a connection that was picked / created
 - issuer_certificate_der *bytes*
 - issuer_certificate_dict *dict*
    - The SSL issuer certificate for the remote peer certificate (not the proxy).
-- destination_address *tuple[str,int]*
-   - The IP address used to reach the remote peer (not the proxy), that was yield by your resolver.
+- destination_address *tuple[str, int] | None*
+   - The IP address and port of the socket peer. For HTTP and HTTPS proxies,
+     this is the proxy's address, even through a CONNECT tunnel. The field is
+     ``None`` when no IP address is available, as with Unix sockets.
 - cipher *str*
    - The TLS cipher used to secure the exchanges (not the proxy).
 - tls_version *ssl.TLSVersion*
