@@ -1974,6 +1974,30 @@ async def test_udp_cache_expires(dns_udp_server: DNSUDPServer) -> None:
         await resolver.close()
 
 
+@pytest.mark.asyncio
+async def test_doh_url_host_scope_survives_recycle(
+    dns_https_server: DNSHTTPSServer,
+) -> None:
+    config = dns_https_server.config
+    description = AsyncResolverDescription.from_url(
+        f"doh://{config.host}:{config.port}/resolve?hosts=*.test&timeout=5"
+    )
+    description["ca_certs"] = config.ca_certs
+    resolver = description.new()
+    for name in ("before.test", "after.test"):
+        if not resolver.is_available():
+            resolver = resolver.recycle()
+        try:
+            assert resolver.support(name) is True
+            assert resolver.support("other.invalid") is False
+            answers = await resolver.getaddrinfo(
+                name, 443, socket.AF_INET, socket.SOCK_STREAM
+            )
+            assert [answer[-1] for answer in answers] == [("192.0.2.1", 443)]
+        finally:
+            await resolver.close()
+
+
 @pytest.mark.parametrize("rfc8484", [False, True])
 @pytest.mark.parametrize("via_proxy", [False, True])
 @pytest.mark.parametrize("multiple_headers", [False, True])

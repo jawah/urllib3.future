@@ -46,6 +46,7 @@ class HTTPSResolver(BaseResolver):
         **kwargs: typing.Any,
     ) -> None:
         super().__init__(server, port or 443, *patterns, **kwargs)
+        kwargs.pop("patterns", None)
         self._resolver_cache = ResolverCache(
             int(kwargs.pop("cache_maxsize", 1024)),
             int(kwargs.pop("cache_max_ttl", 60)),
