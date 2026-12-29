@@ -88,10 +88,10 @@ those defaults into artificial deployment limits.
 - Support for gzip, deflate, brotli, and zstd encoding.
 - Support for Python/PyPy 3.7+, no compromise.
 - Automatic Connection Upgrade / Downgrade.
+- Proxy support for HTTP, SOCKS and MASQUE.
 - Early (Informational) Responses / Hints.
 - HTTP/1.1, HTTP/2 and HTTP/3 support.
 - WebSocket over HTTP/2+ (RFC8441).
-- Proxy support for HTTP and SOCKS.
 - Detailed connection inspection.
 - Post-Quantum Security & ECH.
 - HTTP/2 with prior knowledge.
@@ -833,11 +833,17 @@ In July 2026, urllib3 [appointed](https://github.com/urllib3/urllib3/issues/3000
 dedicated developer to [pursue an HTTP/2 implementation](https://github.com/urllib3/urllib3/pull/5278) after rejecting the idea that outside collaborators
 would help, especially in the LLM-led contribution era. At the time of writing,
 the implementation remains at the prototype stage. The project's Open Collective
-records two expenses for
-[HTTP/2 research, 18 July–10 September 2026](https://opencollective.com/urllib3/expenses/345507)
-and [HTTP/2 research, 10 September–10 October 2026](https://opencollective.com/urllib3/expenses/351560).
+records 4 expenses for externally contributed http/2:
+
+- [HTTP/2 research, 18 July–10 September 2026](https://opencollective.com/urllib3/expenses/345507) $1,900
+- [HTTP/2 research, 10 September–10 October 2026](https://opencollective.com/urllib3/expenses/351560) $2,400
+- [HTTP/2 research, 21 October–22 November 2026](https://opencollective.com/urllib3/expenses/356508) $2,900
+- [HTTP/2 research, 25 November–11 December 2026](https://opencollective.com/urllib3/expenses/360926) $1,100
+  - $8,300 excluding parallel maintenance expenses on the same period of $16,142. Reaching $24,442 in total.
+
 So far, no public upstream urllib3 roadmap has described plans beyond a
 synchronous HTTP/2 implementation or provided an estimated delivery date.
+urllib3 maintainers vouched for a [$40,000 funding](https://opencollective.com/urllib3/updates/urllib3-is-fundraising-for-http-2-support) initially to cover http/2 implementation.
 
 urllib3.future remains grateful for the foundation built by urllib3's
 maintainers and contributors. Applicable upstream fixes and security patches
