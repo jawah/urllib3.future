@@ -1,4 +1,4 @@
-2.26.900 (2026-12-28)
+2.26.900 (2026-12-29)
 =====================
 
 - Added MASQUE proxy support to ``ProxyManager`` and ``AsyncProxyManager``.
