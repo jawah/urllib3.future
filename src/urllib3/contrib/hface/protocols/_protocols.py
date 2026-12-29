@@ -124,6 +124,16 @@ class OverQUICProtocol(OverUDPProtocol):
     ) -> bytes | dict[str, Any] | None:
         raise NotImplementedError
 
+    def get_certificate_chain(self) -> list[tuple[bytes, dict[str, Any] | None]]:
+        """Return the certificates available from adapters exposing only one issuer."""
+        chain: list[tuple[bytes, dict[str, Any] | None]] = [
+            (self.getpeercert(binary_form=True), self.getpeercert(binary_form=False))
+        ]
+        issuer = self.getissuercert(binary_form=True)
+        if issuer is not None:
+            chain.append((issuer, self.getissuercert(binary_form=False)))
+        return chain
+
     @abstractmethod
     def cipher(self) -> str | None:
         raise NotImplementedError

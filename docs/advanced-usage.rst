@@ -992,7 +992,7 @@ Here is a basic example on how to inspect a connection that was picked / created
     with PoolManager(resolver="dot+google://") as pm:
         resp = pm.urlopen("GET", "https://pie.dev/get", on_post_connection=conn_callback)
 
-``ConnectionInfo`` hold the following properties:
+``ConnectionInfo`` has the following properties:
 
 - established_latency *timedelta*
    - Time taken to establish the connection. Pure socket **connect**.
@@ -1004,6 +1004,14 @@ Here is a basic example on how to inspect a connection that was picked / created
 - issuer_certificate_der *bytes*
 - issuer_certificate_dict *dict*
    - The SSL issuer certificate for the remote peer certificate (not the proxy).
+- full_chain_certificates_der *tuple[bytes, ...] | None*
+   - The certificates available from the TLS backend, starting with the peer
+     certificate. The root may be absent. This field is ``None`` when the
+     backend does not expose a chain.
+- full_chain_certificate_dict *tuple[dict | None, ...] | None*
+   - Parsed certificates in the same order as ``full_chain_certificates_der``.
+     An entry is ``None`` when only DER bytes are available for that certificate.
+     The field is ``None`` when the chain is unavailable.
 - destination_address *tuple[str, int] | None*
    - The IP address and port of the socket peer. For HTTP and HTTPS proxies,
      this is the proxy's address, even through a CONNECT tunnel. The field is

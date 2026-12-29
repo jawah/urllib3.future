@@ -74,10 +74,7 @@ def _try_import(name: str) -> ModuleType | None:
 
 
 def _load_certificate(backend: str) -> type | None:
-    """Best-effort import of the Certificate type used for peer-cert chain
-    extraction. rtls/utls expose it directly; for stdlib ssl, fall back to the
-    private ``_ssl.Certificate`` (used by ``backend/hface.py``).
-    """
+    """Return the default backend's Certificate type when available."""
     if backend in ("rtls", "utls"):
         try:
             mod = importlib.import_module(backend)

@@ -8,7 +8,7 @@ from functools import partial
 from socket import SOCK_DGRAM, SOCK_STREAM
 from socket import timeout as SocketTimeout
 
-from ...contrib.anytls import ssl, Certificate
+from ...contrib.anytls import ssl
 
 from ..._collections import HTTPHeaderDict
 from ..._constant import (
@@ -587,36 +587,10 @@ class AsyncHfaceBackend(AsyncBaseBackend):
                 self.conn_info.destination_address = None
                 cipher_tuple = self.sock.sslobj.cipher()
 
-                # Python 3.10+
-                if hasattr(self.sock.sslobj, "_sslobj") and hasattr(
-                    self.sock.sslobj._sslobj, "get_verified_chain"
-                ):
-                    chain = self.sock.sslobj._sslobj.get_verified_chain()
-
-                    cert_in_chain_count: int = len(chain)
-                    parsed_certs: bool = (
-                        all(isinstance(crt, Certificate) for crt in chain)
-                        if Certificate is not None
-                        else False
-                    )
-
-                    if parsed_certs:
-                        if not self.conn_info.certificate_dict and cert_in_chain_count:
-                            self.conn_info.certificate_dict = chain[0].get_info()
-
-                        if cert_in_chain_count > 1:
-                            issuer_public_bytes = chain[1].public_bytes()
-                            if isinstance(issuer_public_bytes, bytes):
-                                self.conn_info.issuer_certificate_der = (
-                                    issuer_public_bytes
-                                )
-                            elif hasattr(ssl, "PEM_cert_to_DER_cert"):
-                                self.conn_info.issuer_certificate_der = (
-                                    ssl.PEM_cert_to_DER_cert(issuer_public_bytes)
-                                )
-                            self.conn_info.issuer_certificate_dict = chain[1].get_info()
-                    elif cert_in_chain_count > 1:
-                        self.conn_info.issuer_certificate_der = chain[1]
+                sslobj = getattr(self.sock.sslobj, "_sslobj", self.sock.sslobj)
+                if hasattr(sslobj, "get_verified_chain"):
+                    chain = sslobj.get_verified_chain()
+                    self.conn_info._set_verified_chain(chain)
 
             if cipher_tuple:
                 self.conn_info.cipher = cipher_tuple[0]
@@ -729,22 +703,13 @@ class AsyncHfaceBackend(AsyncBaseBackend):
         )
 
         if isinstance(self._protocol, HTTPOverQUICProtocol):
-            self.conn_info.certificate_der = self._protocol.getpeercert(
-                binary_form=True
-            )
-            self.conn_info.certificate_dict = self._protocol.getpeercert(
-                binary_form=False
+            self.conn_info._set_certificate_chain(
+                self._protocol.get_certificate_chain()
             )
             self.conn_info.destination_address = self.sock.getpeername()[:2]
             self.conn_info.cipher = self._protocol.cipher()
             self.conn_info.tls_version = ssl.TLSVersion.TLSv1_3
             self.conn_info.tls_ech_accepted = self._protocol.ech_accepted()
-            self.conn_info.issuer_certificate_dict = self._protocol.getissuercert(
-                binary_form=False
-            )
-            self.conn_info.issuer_certificate_der = self._protocol.getissuercert(
-                binary_form=True
-            )
 
         if (
             self.conn_info.certificate_der
