@@ -280,7 +280,9 @@ class HfaceBackend(BaseBackend):
 
         upgradable_svn: HttpVersion | None = None
 
-        if is_plain_socket:
+        if is_plain_socket or (
+            self._tunnel_scheme == "masque" and self.scheme == "http"
+        ):
             if is_h2_disabled or self._svn == HttpVersion.h2:
                 if is_successful_response:
                     self.__alt_svc_checked = True
@@ -457,6 +459,7 @@ class HfaceBackend(BaseBackend):
                     pass
 
         self.__custom_tls_settings = QuicTLSConfig(
+            tunneled=self._tunnel_scheme == "masque",
             insecure=allow_insecure,
             cafile=ca_certs,
             capath=ca_cert_dir,
@@ -1069,7 +1072,7 @@ class HfaceBackend(BaseBackend):
                                     sock,
                                     blocksize,
                                     gro=gro_enabled,
-                                    burst=True,
+                                    burst=self._tunnel_scheme != "masque",
                                     read_ahead=self._dgram_read_ahead,
                                 )
                                 if not data_in:  # An empty UDP datagram is not EOF.

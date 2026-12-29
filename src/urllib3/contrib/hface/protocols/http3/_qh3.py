@@ -130,6 +130,19 @@ class HTTP3ProtocolAioQuicImpl(HTTP3Protocol):
             max_stream_data=6291456,
         )
 
+        if tls_config.tunneled:
+            from ....masque._protocol import tunnel_connection_class
+
+            quic_cls = tunnel_connection_class()
+            assert quic_cls is not None  # Checked by the MASQUE pool.
+            # Leave space for the outer QUIC packet in both directions.
+            if hasattr(self._configuration, "max_udp_payload_size"):
+                self._configuration.max_udp_payload_size = 1200
+            self._configuration.max_datagram_size = 1200
+            self._configuration.probe_datagram_size = False
+        else:
+            quic_cls = QuicConnection
+
         # infer support for encrypted hello!
         # qh3 introduced its support since v1.7.0
         if hasattr(self._configuration, "ech_config_list"):
@@ -142,7 +155,7 @@ class HTTP3ProtocolAioQuicImpl(HTTP3Protocol):
                 tls_config.keypassword,
             )
 
-        self._quic: QuicConnection = QuicConnection(configuration=self._configuration)
+        self._quic: QuicConnection = quic_cls(configuration=self._configuration)
         self._connection_ids: set[bytes] = set()
         self._remote_address = remote_address
         self._events: StreamMatrix = StreamMatrix()

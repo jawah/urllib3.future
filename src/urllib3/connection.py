@@ -290,7 +290,7 @@ class HTTPConnection(HfaceBackend):
         # not using tunnelling.
         self._has_connected_to_proxy = bool(self.proxy)
 
-        if self._has_connected_to_proxy:
+        if self._has_connected_to_proxy and self.proxy_is_verified is None:
             self.proxy_is_verified = False
 
     @property
@@ -806,7 +806,7 @@ class HTTPSConnection(HTTPConnection):
             is False
         ):
             server_hostname: str = self.host
-            tls_in_tls = False
+            tls_in_tls = self._tunnel_scheme == "masque"
 
             alpn_protocols: list[str] = []
 
@@ -820,7 +820,7 @@ class HTTPSConnection(HTTPConnection):
                     alpn_protocols.append("h2")
 
             # Do we need to establish a tunnel?
-            if self.proxy_is_tunneling:
+            if self.proxy_is_tunneling and not self._has_connected_to_proxy:
                 # We're tunneling to an HTTPS origin so need to do TLS-in-TLS.
                 if self._tunnel_scheme == "https":
                     self.sock = sock = self._connect_tls_proxy(

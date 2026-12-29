@@ -946,11 +946,15 @@ class AsyncProxyManager(AsyncPoolManager):
             str_proxy_url = proxy_url
         proxy = parse_url(str_proxy_url)
 
-        if proxy.scheme not in ("http", "https"):
+        if proxy.scheme not in ("http", "https", "masque"):
             raise ProxySchemeUnknown(proxy.scheme)
 
         if not proxy.port:
-            port = port_by_scheme.get(proxy.scheme, 80)
+            port = (
+                443
+                if proxy.scheme == "masque"
+                else port_by_scheme.get(proxy.scheme, 80)
+            )
             proxy = proxy._replace(port=port)
 
         self.proxy = proxy
@@ -969,6 +973,15 @@ class AsyncProxyManager(AsyncPoolManager):
 
         super().__init__(num_pools, headers, **connection_pool_kw)
 
+        if proxy.scheme == "masque":
+            try:
+                from ..contrib.masque import pool_classes
+            except ImportError as e:
+                raise ProxySchemeUnknown(proxy.scheme) from e
+            self.pool_classes_by_scheme = pool_classes(
+                proxy, self.proxy_config, asynchronous=True
+            )
+
     async def connection_from_host(
         self,
         host: str | None,
@@ -976,7 +989,9 @@ class AsyncProxyManager(AsyncPoolManager):
         scheme: str | None = "http",
         pool_kwargs: dict[str, typing.Any] | None = None,
     ) -> AsyncHTTPConnectionPool:
-        if scheme in {"https", "wss", "sse"}:
+        if scheme in {"https", "wss", "sse"} or (
+            self.proxy and self.proxy.scheme == "masque"
+        ):
             return await super().connection_from_host(
                 host, port, scheme, pool_kwargs=pool_kwargs
             )

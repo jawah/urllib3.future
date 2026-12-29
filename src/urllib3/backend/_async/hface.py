@@ -244,7 +244,9 @@ class AsyncHfaceBackend(AsyncBaseBackend):
 
         upgradable_svn: HttpVersion | None = None
 
-        if is_plain_socket:
+        if is_plain_socket or (
+            self._tunnel_scheme == "masque" and self.scheme == "http"
+        ):
             if is_h2_disabled or self._svn == HttpVersion.h2:
                 if is_successful_response:
                     self.__alt_svc_checked = True
@@ -423,6 +425,7 @@ class AsyncHfaceBackend(AsyncBaseBackend):
                     pass
 
         self.__custom_tls_settings = QuicTLSConfig(
+            tunneled=self._tunnel_scheme == "masque",
             insecure=allow_insecure,
             cafile=ca_certs,
             capath=ca_cert_dir,
@@ -494,7 +497,9 @@ class AsyncHfaceBackend(AsyncBaseBackend):
         # first request was not made yet
         if self._svn is None:
             # if we are on a TLS connection, inspect ALPN.
-            is_tcp_tls_conn = isinstance(self.sock, SSLAsyncSocket)
+            is_tcp_tls_conn = isinstance(self.sock, SSLAsyncSocket) or (
+                self._tunnel_scheme == "masque" and hasattr(self.sock, "sslobj")
+            )
 
             if is_tcp_tls_conn:
                 alpn: str | None = self.sock.selected_alpn_protocol()  # type: ignore[attr-defined]

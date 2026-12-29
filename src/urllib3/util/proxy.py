@@ -27,7 +27,10 @@ def connection_requires_http_tunnel(
     if proxy_url is None:
         return False
 
-    # HTTP destinations never require tunneling, we always forward.
+    if proxy_url.scheme == "masque":
+        return True
+
+    # HTTP destinations use forwarding with traditional proxies.
     if destination_scheme in {"http", "ws", "psse"}:
         return False
 

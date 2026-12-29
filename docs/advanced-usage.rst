@@ -268,13 +268,12 @@ HTTP proxy:
 The usage of :class:`~poolmanager.ProxyManager` is the same as
 :class:`~poolmanager.PoolManager`.
 
-You can connect to a proxy using HTTP, HTTPS or SOCKS. urllib3's behavior will
+You can connect to a proxy using HTTP, HTTPS, SOCKS or MASQUE. urllib3's behavior will
 be different depending on the type of proxy you selected and the destination
 you're contacting.
 
-Note that regardless of HTTP version support, the tunneling will always start a HTTP/1.1 connection.
-HTTP/2 can be negotiated afterward. Also note that using a proxy disable HTTP/3 if supported, the connection
-will never be upgraded.
+HTTP and HTTPS proxies use HTTP/1.1 for CONNECT. The origin can then
+negotiate HTTP/2. For HTTP/3 to the origin, use a MASQUE proxy.
 
 ``PoolManager`` does not automatically consume ``HTTP_PROXY``, ``HTTPS_PROXY``,
 ``ALL_PROXY``, or ``NO_PROXY``. Configure ``ProxyManager`` or a SOCKS manager
@@ -282,6 +281,39 @@ explicitly, and apply any environment-based proxy selection or bypass policy in
 the calling application. Requests and Niquests can provide that higher-level
 policy; settings in those clients should not be mistaken for behavior of a
 standalone urllib3.future manager.
+
+MASQUE proxies
+~~~~~~~~~~~~~~
+
+Use ``masque://`` with :class:`~poolmanager.ProxyManager` or
+``AsyncProxyManager`` to reach a proxy over HTTP/3. The default port is 443.
+
+.. code-block:: python
+
+    import urllib3
+
+    with urllib3.ProxyManager("masque://proxy.example") as proxy:
+        response = proxy.request("GET", "https://example.org/")
+
+Each origin connection opens its own tunnel. The proxy resolves the target
+hostname. HTTP/1.1 and HTTP/2 use CONNECT. HTTP/3 uses CONNECT-UDP with the
+``/.well-known/masque/udp/{target_host}/{target_port}/`` template.
+The client uses HTTP Datagrams when negotiated and DATAGRAM capsules otherwise.
+
+Use ``proxy_headers`` for proxy credentials and ``proxy_ssl_context`` for
+a private proxy CA. Load the certificates into the context before use.
+The destination has its own TLS settings.
+
+MASQUE requires qh3 2.1.0 or later.
+For HTTP/3 destinations, urllib3 limits the inner QUIC connection to
+1,200-byte UDP payloads in both directions. It uses qh3's
+``max_udp_payload_size`` setting when available and includes a workaround
+for qh3 2.1.0 through 2.1.2.
+
+If neither mechanism is available, the client uses CONNECT or raises
+``ProxySchemeUnsupported`` when only HTTP/3 is enabled. If a proxy rejects
+CONNECT-UDP as unsupported, the client can retry via CONNECT when TCP
+is allowed. It never retries through a direct connection.
 
 HTTP and HTTPS Proxies
 ~~~~~~~~~~~~~~~~~~~~~~
