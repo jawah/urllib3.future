@@ -25,6 +25,7 @@ from time import time as monotonic
 from typing import Any
 
 if typing.TYPE_CHECKING:
+    from qh3._hazmat import Certificate
     from typing_extensions import Literal
 
 from qh3 import (
@@ -129,6 +130,19 @@ class HTTP3ProtocolAioQuicImpl(HTTP3Protocol):
             max_stream_data=6291456,
         )
 
+        if tls_config.tunneled:
+            from ....masque._protocol import tunnel_connection_class
+
+            quic_cls = tunnel_connection_class()
+            assert quic_cls is not None  # Checked by the MASQUE pool.
+            # Leave space for the outer QUIC packet in both directions.
+            if hasattr(self._configuration, "max_udp_payload_size"):
+                self._configuration.max_udp_payload_size = 1200
+            self._configuration.max_datagram_size = 1200
+            self._configuration.probe_datagram_size = False
+        else:
+            quic_cls = QuicConnection
+
         # infer support for encrypted hello!
         # qh3 introduced its support since v1.7.0
         if hasattr(self._configuration, "ech_config_list"):
@@ -141,7 +155,7 @@ class HTTP3ProtocolAioQuicImpl(HTTP3Protocol):
                 tls_config.keypassword,
             )
 
-        self._quic: QuicConnection = QuicConnection(configuration=self._configuration)
+        self._quic: QuicConnection = quic_cls(configuration=self._configuration)
         self._connection_ids: set[bytes] = set()
         self._remote_address = remote_address
         self._events: StreamMatrix = StreamMatrix()
@@ -555,6 +569,19 @@ class HTTP3ProtocolAioQuicImpl(HTTP3Protocol):
 
         return False  # Defensive: legacy qh3 without an ACK-wait query.
 
+    def get_certificate_chain(self) -> list[tuple[bytes, dict[str, Any] | None]]:
+        """Return the leaf and all issuers available from qh3, in order."""
+        chain: list[tuple[bytes, dict[str, Any] | None]] = [
+            (self.getpeercert(binary_form=True), self.getpeercert())
+        ]
+        for issuer in self._quic.get_issuercerts():
+            try:
+                info = self._certificate_info(issuer)
+            except (ValueError, OSError, OverflowError):
+                info = None
+            chain.append((issuer.public_bytes(), info))
+        return chain
+
     @typing.overload
     def getissuercert(self, *, binary_form: Literal[True]) -> bytes | None: ...
 
@@ -566,61 +593,17 @@ class HTTP3ProtocolAioQuicImpl(HTTP3Protocol):
     def getissuercert(
         self, *, binary_form: bool = False
     ) -> bytes | dict[str, typing.Any] | None:
-        x509_certificate = self._quic.get_peercert()
-
-        if x509_certificate is None:
+        if self._quic.get_peercert() is None:
             raise ValueError(  # Defensive: the backend reads certificates only after the handshake.
                 "TLS handshake has not been done yet"
             )
 
-        if not self._quic.get_issuercerts():
+        issuers = self._quic.get_issuercerts()
+        if not issuers:
             return None
-
-        x509_certificate = self._quic.get_issuercerts()[0]
-
         if binary_form:
-            return x509_certificate.public_bytes()
-
-        issuer_info = {
-            "version": x509_certificate.version + 1,
-            "serialNumber": x509_certificate.serial_number.upper(),
-            "subject": [],
-            "issuer": [],
-            "notBefore": datetime.datetime.fromtimestamp(
-                x509_certificate.not_valid_before, tz=datetime.timezone.utc
-            ).strftime("%b %d %H:%M:%S %Y")
-            + " UTC",
-            "notAfter": datetime.datetime.fromtimestamp(
-                x509_certificate.not_valid_after, tz=datetime.timezone.utc
-            ).strftime("%b %d %H:%M:%S %Y")
-            + " UTC",
-        }
-
-        for raw_oid, rfc4514_attribute_name, value in x509_certificate.subject:
-            if rfc4514_attribute_name not in _SHORT_NAME_ASSOC:
-                continue  # Defensive: omit certificate attributes outside the compatibility mapping.
-            issuer_info["subject"].append(  # type: ignore[attr-defined]
-                (
-                    (
-                        _SHORT_NAME_ASSOC[rfc4514_attribute_name],
-                        value.decode(),
-                    ),
-                )
-            )
-
-        for raw_oid, rfc4514_attribute_name, value in x509_certificate.issuer:
-            if rfc4514_attribute_name not in _SHORT_NAME_ASSOC:
-                continue  # Defensive: omit certificate attributes outside the compatibility mapping.
-            issuer_info["issuer"].append(  # type: ignore[attr-defined]
-                (
-                    (
-                        _SHORT_NAME_ASSOC[rfc4514_attribute_name],
-                        value.decode(),
-                    ),
-                )
-            )
-
-        return issuer_info
+            return issuers[0].public_bytes()
+        return self._certificate_info(issuers[0])
 
     @typing.overload
     def getpeercert(self, *, binary_form: Literal[True]) -> bytes: ...
@@ -641,100 +624,59 @@ class HTTP3ProtocolAioQuicImpl(HTTP3Protocol):
         if binary_form:
             return x509_certificate.public_bytes()
 
-        peer_info = {
-            "version": x509_certificate.version + 1,
-            "serialNumber": x509_certificate.serial_number.upper(),
-            "subject": [],
-            "issuer": [],
+        info = self._certificate_info(x509_certificate)
+        # Preserve the tuple representation used by getpeercert().
+        for key in ("subject", "issuer"):
+            names = info.pop(key)
+            if names:
+                info[key] = tuple(names)
+        return info
+
+    @staticmethod
+    def _certificate_info(cert: Certificate) -> dict[str, Any]:
+        """Decode names and revocation endpoints for both leaf and CA certificates."""
+        info: dict[str, Any] = {
+            "version": cert.version + 1,
+            "serialNumber": cert.serial_number.upper(),
             "notBefore": datetime.datetime.fromtimestamp(
-                x509_certificate.not_valid_before, tz=datetime.timezone.utc
-            ).strftime("%b %d %H:%M:%S %Y")
-            + " UTC",
+                cert.not_valid_before, tz=datetime.timezone.utc
+            ).strftime("%b %d %H:%M:%S %Y UTC"),
             "notAfter": datetime.datetime.fromtimestamp(
-                x509_certificate.not_valid_after, tz=datetime.timezone.utc
-            ).strftime("%b %d %H:%M:%S %Y")
-            + " UTC",
-            "subjectAltName": [],
-            "OCSP": [],
-            "caIssuers": [],
-            "crlDistributionPoints": [],
+                cert.not_valid_after, tz=datetime.timezone.utc
+            ).strftime("%b %d %H:%M:%S %Y UTC"),
         }
-
-        for raw_oid, rfc4514_attribute_name, value in x509_certificate.subject:
-            if rfc4514_attribute_name not in _SHORT_NAME_ASSOC:
-                continue  # Defensive: omit certificate attributes outside the compatibility mapping.
-            peer_info["subject"].append(  # type: ignore[attr-defined]
-                (
-                    (
-                        _SHORT_NAME_ASSOC[rfc4514_attribute_name],
-                        value.decode(),
-                    ),
-                )
-            )
-
-        for raw_oid, rfc4514_attribute_name, value in x509_certificate.issuer:
-            if rfc4514_attribute_name not in _SHORT_NAME_ASSOC:
-                continue  # Defensive: omit certificate attributes outside the compatibility mapping.
-            peer_info["issuer"].append(  # type: ignore[attr-defined]
-                (
-                    (
-                        _SHORT_NAME_ASSOC[rfc4514_attribute_name],
-                        value.decode(),
-                    ),
-                )
-            )
-
-        for alt_name in x509_certificate.get_subject_alt_names():
-            decoded_alt_name = alt_name.decode()
-            in_parenthesis = decoded_alt_name[
-                decoded_alt_name.index("(") + 1 : decoded_alt_name.index(")")
+        for key, attributes in (("subject", cert.subject), ("issuer", cert.issuer)):
+            info[key] = [
+                ((_SHORT_NAME_ASSOC[name], value.decode()),)
+                for _, name, value in attributes
+                if name in _SHORT_NAME_ASSOC
             ]
-            if decoded_alt_name.startswith("DNS"):
-                peer_info["subjectAltName"].append(("DNS", in_parenthesis))  # type: ignore[attr-defined]
-            else:
+
+        alt_names = []
+        for raw_name in cert.get_subject_alt_names():
+            kind, _, value = raw_name.decode().partition("(")
+            value = value[:-1]
+            if kind == "DNSName":
+                alt_names.append(("DNS", value))
+            elif kind == "IPAddress":
                 from ....resolver.utils import inet4_ntoa, inet6_ntoa
 
-                if len(in_parenthesis) == 11:
-                    ip_address_decoded = inet4_ntoa(
-                        bytes.fromhex(in_parenthesis.replace(":", ""))
-                    )
-                else:
-                    ip_address_decoded = inet6_ntoa(
-                        bytes.fromhex(in_parenthesis.replace(":", ""))
-                    )
-                peer_info["subjectAltName"].append(("IP Address", ip_address_decoded))  # type: ignore[attr-defined]
+                address = bytes.fromhex(value.replace(":", ""))
+                decode = inet4_ntoa if len(address) == 4 else inet6_ntoa
+                alt_names.append(("IP Address", decode(address)))
+        if alt_names:
+            info["subjectAltName"] = tuple(alt_names)
 
-        for endpoint in x509_certificate.get_ocsp_endpoints():
-            decoded_endpoint = endpoint.decode()
-
-            peer_info["OCSP"].append(  # type: ignore[attr-defined]
-                decoded_endpoint[decoded_endpoint.index("(") + 1 : -1]
-            )
-
-        for endpoint in x509_certificate.get_issuer_endpoints():
-            decoded_endpoint = endpoint.decode()
-            peer_info["caIssuers"].append(  # type: ignore[attr-defined]
-                decoded_endpoint[decoded_endpoint.index("(") + 1 : -1]
-            )
-
-        for endpoint in x509_certificate.get_crl_endpoints():
-            decoded_endpoint = endpoint.decode()
-            peer_info["crlDistributionPoints"].append(  # type: ignore[attr-defined]
-                decoded_endpoint[decoded_endpoint.index("(") + 1 : -1]
-            )
-
-        pop_keys = []
-
-        for k in peer_info:
-            if isinstance(peer_info[k], list):
-                peer_info[k] = tuple(peer_info[k])  # type: ignore[arg-type]
-                if not peer_info[k]:
-                    pop_keys.append(k)
-
-        for k in pop_keys:
-            peer_info.pop(k)
-
-        return peer_info
+        for key, endpoints in (
+            ("OCSP", cert.get_ocsp_endpoints()),
+            ("caIssuers", cert.get_issuer_endpoints()),
+            ("crlDistributionPoints", cert.get_crl_endpoints()),
+        ):
+            if endpoints:
+                info[key] = tuple(
+                    endpoint.decode().partition("(")[2][:-1] for endpoint in endpoints
+                )
+        return info
 
     def cipher(self) -> str | None:
         cipher_suite = self._quic.get_cipher()

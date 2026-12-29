@@ -8,9 +8,11 @@ from urllib.parse import unquote as _unquote
 from ..exceptions import LocationParseError
 from .util import to_str
 
-# We only want to normalize urls with an HTTP(S) scheme.
+_MASQUE_SCHEMES = ("masque", "masque+localdns")
+
+# Normalize HTTP(S) and MASQUE URLs.
 # urllib3 infers URLs without a scheme (None) to be http.
-_NORMALIZABLE_SCHEMES = ("http", "https", None)
+_NORMALIZABLE_SCHEMES = ("http", "https", *_MASQUE_SCHEMES, None)
 
 # Almost all of these patterns were derived from the
 # 'rfc3986' module: https://github.com/python-hyper/rfc3986

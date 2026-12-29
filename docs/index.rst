@@ -4,9 +4,9 @@ urllib3.future
 urllib3.future is an independently maintained fork of urllib3 with synchronous
 and asynchronous APIs and HTTP/1.1, HTTP/2, and HTTP/3 support.
 
-Install the ``urllib3-future`` distribution. Its default installation supplies
-``import urllib3`` for existing applications. To keep upstream urllib3 alongside
-the fork and use ``import urllib3_future``, follow :doc:`cohabitation`.
+Install the ``urllib3-future`` distribution. Use ``import urllib3_future`` to
+select the fork explicitly. The default installation also supports existing
+``import urllib3`` callers and leaves upstream urllib3 1.x in place.
 
 .. toctree::
    :hidden:
@@ -79,8 +79,8 @@ urllib3.future can be installed with `pip <https://pip.pypa.io>`_
 
   $ python -m pip install urllib3-future
 
-To keep upstream urllib3 alongside the fork, see :doc:`cohabitation` for
-source-build and prebuilt-wheel installation methods.
+See :doc:`cohabitation` to use upstream urllib3 for one run or keep both
+packages separate across the environment.
 
 Usage
 -----

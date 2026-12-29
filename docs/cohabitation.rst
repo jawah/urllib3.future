@@ -14,9 +14,50 @@ Niquests uses ``urllib3_future`` internally. Requests and other packages that
 import ``urllib3`` continue using upstream urllib3. The fork's HTTP/2, HTTP/3,
 async, and transport features remain available through ``urllib3_future``.
 
-This guide explains the choice and shows two supported installation methods:
-building from the PyPI source distribution, or installing a prebuilt
-``+isolation`` wheel from the project's alternative index.
+With urllib3.future 2.26.900 or later, you can choose upstream for one
+process using the default wheel. For separate packages on disk, go to
+:ref:`cohabitation-install`.
+
+.. _cohabitation-runtime:
+
+Use upstream for one run
+------------------------
+
+If you already have the default wheel and upstream urllib3 2.x installed,
+set ``URLLIB3_NO_OVERRIDE`` **before Python starts**.
+
+**Linux and macOS**
+
+.. code-block:: bash
+
+   URLLIB3_NO_OVERRIDE=1 python app.py
+
+**Windows (new PowerShell session)**
+
+.. code-block:: powershell
+
+   $env:URLLIB3_NO_OVERRIDE = "1"
+   try { python app.py } finally { Remove-Item Env:URLLIB3_NO_OVERRIDE }
+
+The setting applies to this process and any children that inherit it.
+Setting it inside ``app.py`` is too late. Unset the variable to resume the
+default behavior. Even an empty value or ``0`` counts as set.
+
+The startup hook skips replacement. If it has a verified copy of upstream
+under ``.u3f/``, it puts that copy ahead of ``site-packages`` on ``sys.path``.
+The files under ``urllib3/`` stay in place, so static tools may still see
+the fork. To check which implementation your application loaded, run this
+in the application or in a Python shell started with the same setting.
+
+.. code-block:: python
+
+   import urllib3
+   print(urllib3.__version__, urllib3.__file__)
+
+The flag cannot supply a missing upstream installation. If an older wheel
+already replaced the original files, there may be no verified copy to load.
+In that case ``import urllib3`` can still load the fork. See
+:ref:`cohabitation-recovery` to restore upstream.
 
 Why there are two installation modes
 ------------------------------------
@@ -30,27 +71,22 @@ describes that history and the decision to continue independently.
 In-place replacement is the default because we want existing integrations to
 work out of the box. Niquests extends Requests, whose ecosystem includes
 plugins that import urllib3 directly, exchange its response and exception
-objects, or depend on its types being identical. The default wheel provides
-the ``urllib3`` namespace so these integrations share one implementation,
-preserving that compatibility without requiring users to adapt each one.
+objects, or depend on its types being identical.
 
-This default is an **environment-wide choice**: every package importing
-``urllib3`` receives urllib3.future. An inspectable ``.pth`` startup file
-selects the implementation before application imports begin. Python packaging
-has no standard replacement declaration that makes these two distributions
-interchangeable. An extra could also be enabled by a transitive dependency,
-while runtime injection would make behavior depend on when imports occur.
+Since 2.26.900 the default wheel installs the fork under ``urllib3_future/``.
+At Python startup, a ``.pth`` or ``.start`` file runs the hook that creates
+or repairs ``urllib3/`` from that package. Before replacing upstream 2.x,
+the hook saves a copy when it can verify the original files against the
+installed ``RECORD``. It leaves upstream 1.x alone. If Python skips startup
+hooks, only the files already on disk are available.
+
 The `namespace rationale in the Niquests FAQ
 <https://niquests.readthedocs.io/en/latest/community/faq.html#why-urllib3-future-provides-the-urllib3-namespace>`_
-discusses these alternatives in more detail.
+explains the compatibility trade-offs.
 
-**Cohabitation is the choice when you want separate namespaces.** For example,
-your application may depend on Niquests indirectly while expecting existing
-Requests integrations to continue using upstream urllib3. Both installation
-methods below support that choice: they install only ``urllib3_future`` for
-the fork, omit its ``.pth`` startup file, and leave upstream urllib3's package
-separate. This changes the packaging; it does not remove any urllib3.future
-features.
+**For separate packages in every process**, choose either installation
+method below. Both omit the startup hook and leave ``urllib3/`` to upstream.
+Neither requires a runtime environment variable.
 
 What separation means for your application
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -82,6 +118,8 @@ security patches are reviewed and incorporated. You can inspect the
 and :doc:`changelog`. These checks provide concrete compatibility evidence;
 an integration relying on private internals still needs its own validation.
 
+.. _cohabitation-install:
+
 Choose an installation method
 -----------------------------
 
@@ -107,10 +145,10 @@ can verify before installation.
 Start with a fresh environment
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-If urllib3.future is already installed in drop-in mode, recreate the virtual
-environment with your chosen recipe. A build setting cannot change an
-already-installed wheel. A fresh environment gives each distribution clear
-ownership of its files.
+If you only need upstream for one run, use :ref:`cohabitation-runtime`.
+To switch an existing drop-in installation to permanent separation, the
+simplest option is to recreate the virtual environment with your chosen
+recipe. A fresh environment avoids leftover files from the previous install.
 
 With pip, create an environment in an unused directory. On Linux or macOS:
 
@@ -136,9 +174,8 @@ Option 1: build from the PyPI source distribution
 -------------------------------------------------
 
 Select the source distribution for ``urllib3-future`` and set
-``URLLIB3_NO_OVERRIDE=1`` for its build. Other dependencies can still use
-wheels. The flag is a **build-time setting**; your application does not need
-it at runtime.
+``URLLIB3_NO_OVERRIDE=1`` **during the build**. This produces a wheel without
+the startup hook. Other dependencies can still use wheels.
 
 The examples explicitly install upstream ``urllib3`` alongside the fork.
 Add Niquests, Requests, or other application dependencies as needed.
@@ -339,10 +376,12 @@ on it.
 These package-source settings belong to your application. They do not
 propagate through a published library's dependency metadata.
 
+.. _cohabitation-verify:
+
 Verify your installation
 ------------------------
 
-After either method, save this as ``check_cohabitation.py``:
+Save the following as ``check_cohabitation.py``.
 
 .. code-block:: python
 
@@ -356,7 +395,14 @@ After either method, save this as ``check_cohabitation.py``:
    assert hasattr(urllib3_future, "AsyncPoolManager")
    print("Both implementations are available in their own namespaces.")
 
-Run it in your environment:
+**Default wheel** (Linux and macOS, or use the
+:ref:`PowerShell example <cohabitation-runtime>` with this script)
+
+.. code-block:: bash
+
+   URLLIB3_NO_OVERRIDE=1 python check_cohabitation.py
+
+**Source build or isolation wheel** (leave ``URLLIB3_NO_OVERRIDE`` unset)
 
 .. code-block:: bash
 
@@ -388,10 +434,9 @@ transport each selected:
    assert niquests.packages.urllib3 is urllib3_future
    assert requests.packages.urllib3 is urllib3
 
-The project's packaging checks exercise requests from both clients in one
-process and verify that uninstalling either urllib3 distribution leaves the
-other's package intact. When removing a distribution, remember its consumers:
-Niquests needs urllib3.future, while Requests needs upstream urllib3 in this mode.
+With either hook-free installation, uninstalling one distribution leaves the
+other's files intact. Niquests still needs urllib3.future, and Requests needs
+upstream urllib3 in this mode.
 
 Keep your choice when upgrading
 -------------------------------
@@ -416,6 +461,68 @@ The configured build settings or index binding stay in place. Keep the same
 configuration in local development, CI, and deployment. If an isolation release is
 temporarily unavailable, retain your current lock or choose a source build
 in a fresh environment.
+
+.. _cohabitation-recovery:
+
+Restore upstream after an upgrade or uninstall
+----------------------------------------------
+
+Older wheels shipped files under ``urllib3/`` directly. An upgrade can remove
+those files before the new hook has a chance to save upstream. This can
+also leave an existing urllib3 1.x installation incomplete.
+
+**If the one-run setting still loads the fork**, reinstall upstream once
+so the hook can save a verified copy. Keep urllib3.future installed.
+Replace ``2.8.1`` with the upstream version your project requires.
+
+.. code-block:: bash
+
+   python -m pip install --force-reinstall --no-deps "urllib3==2.8.1"
+
+Then :ref:`verify the imports <cohabitation-verify>` in a new process.
+
+**If you want to remove the fork**, uninstall ``urllib3-future`` and start
+Python once with site processing enabled.
+
+.. code-block:: bash
+
+   python -m pip uninstall urllib3-future
+   python -c "import urllib3; print(urllib3.__version__, urllib3.__file__)"
+
+The installer removes the bootstrap and can also remove dependencies needed
+by the generated ``urllib3/``. To restore upstream without those dependencies,
+the default wheel includes three inactive files. Only after the bootstrap
+has saved a verified copy of upstream 2.x and successfully replaced it does
+it rename them in ``site-packages``.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Name in the wheel
+     - Active name
+   * - ``_urllib3_future_cleanup.noop-py``
+     - ``_urllib3_future_cleanup.py``
+   * - ``urllib3_future_cleanup.noop-pth``
+     - ``urllib3_future_cleanup.pth``
+   * - ``urllib3_future_cleanup.noop-start``
+     - ``urllib3_future_cleanup.start``
+
+Before replacing upstream, the bootstrap verifies the cleanup files against
+their inactive names in the wheel's ``RECORD``. Both hooks support SHA-256,
+SHA-384 and SHA-512, even within the same ``RECORD``. The active names
+are outside both distributions' ``RECORD`` files, so they survive uninstall.
+On the next startup the hook checks that the fork is gone
+and the same upstream release is still installed. It verifies the backup,
+restores shared files and removes unchanged modules added by the fork.
+It then removes both startup entries. The Python module and its bytecode
+are removed at normal interpreter exit so other interpreters can finish
+starting. A forced exit can leave the inactive module behind. Saved upstream
+copies in ``.u3f/`` remain available to processes already using them.
+
+If the backup is unavailable, the package was modified, the directory is
+read-only or Python skips the startup hooks, reinstall the desired upstream
+version as above. To avoid replacement entirely, use
+:ref:`a build without the hook <cohabitation-install>`.
 
 Verify a wheel's provenance
 ---------------------------

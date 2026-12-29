@@ -1,3 +1,43 @@
+2.26.900 (2026-12-29)
+=====================
+
+- Added MASQUE proxy support to ``ProxyManager`` and ``AsyncProxyManager``.
+  Use ``masque://`` to let the proxy resolve the destination hostname or
+  ``masque+localdns://`` to use the client's resolver. Both connect to the
+  proxy over HTTP/3 and tunnel HTTP/1.1 and HTTP/2 over ``CONNECT`` or
+  HTTP/3 over ``CONNECT-UDP``.
+- Raised the minimum supported version of ``qh3`` from 1.5.4 to 2.1.0 for MASQUE proxies.
+- Added ``ConnectionInfo.full_chain_certificates_der`` and
+  ``ConnectionInfo.full_chain_certificate_dict`` to expose the certificate
+  chain available from the TLS backend, starting with the peer certificate.
+- Made in-place replacement of ``urllib3`` 2.x reversible. To our knowledge,
+  this is the first release on PyPI to combine on-disk replacement at Python
+  startup with automatic restoration after uninstall. The wheel no longer
+  ships files under ``urllib3/``. When the bootstrap saves a verified copy of
+  upstream and completes the replacement, it activates a cleanup hook that
+  survives uninstall, restores upstream at the next Python startup and
+  removes its own files.
+- When a verified copy is available, set ``URLLIB3_NO_OVERRIDE=1`` before
+  starting Python to switch ``import urllib3`` back to upstream for one run
+  without reinstalling anything. ``import urllib3_future`` still loads the fork
+  in the same process. The startup hook leaves ``urllib3`` 1.x alone.
+- Fixed ``ConnectionInfo.issuer_certificate_der`` returning a certificate
+  object instead of DER bytes when a pool used a different TLS backend
+  from the process default.
+- Fixed ``SSLTransport`` using the wrong TLS backend for buffers and error
+  handling when tunneling HTTPS through a proxy.
+- Fixed ``ConnectionInfo.destination_address`` returning ``None`` for synchronous
+  HTTPS requests through an HTTPS proxy. It now reports the proxy's IP
+  address and port, matching asyncio.
+- Fixed automatic HTTP/3 upgrades through HTTP, HTTPS and SOCKS proxies
+  that could cause failed handshakes and unnecessary retries.
+- Fixed connection pools discarding healthy HTTP/3 connections when a QUIC path
+  MTU probe left a pending ``EMSGSIZE`` socket error.
+- Restored the default ``chrome:stable`` profile for synchronous Niquests
+  requests using ``utls``.
+- Fixed DNS-over-HTTPS resolvers configured with ``?hosts=...`` raising
+  ``TypeError`` on the first matching lookup.
+
 2.25.912 (2026-12-21)
 =====================
 

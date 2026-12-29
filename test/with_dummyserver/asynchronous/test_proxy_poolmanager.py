@@ -210,16 +210,20 @@ class TestAsyncHTTPProxyManager(HTTPDummyProxyTestCase):
             assert_is_verified(proxy, proxy=True, target=False)
 
     async def test_https_proxy_forwarding_for_https(self) -> None:
+        proxy = (self.proxy_host, self.https_proxy_port)
+        cache = {proxy: proxy}
         async with async_proxy_from_url(
             self.https_proxy_url,
             ca_certs=DEFAULT_CA,
             use_forwarding_for_https=True,
+            preemptive_quic_cache=cache,
         ) as https:
             r = await https.request("GET", f"{self.http_url}/")
             assert r.status == 200
 
             r = await https.request("GET", f"{self.https_url}/")
             assert r.status == 200
+            assert cache == {proxy: proxy}
 
     @pytest.mark.parametrize("proxy_scheme", ["http", "https"])
     @pytest.mark.parametrize("target_scheme", ["http", "https"])

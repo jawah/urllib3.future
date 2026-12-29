@@ -44,7 +44,7 @@ from .util.request import NOT_FORWARDABLE_HEADERS
 from .util.retry import Retry
 from .util.timeout import Timeout
 from .util.traffic_police import TrafficPolice, UnavailableTraffic
-from .util.url import Url, _encode_host, parse_extension, parse_url
+from .util.url import _MASQUE_SCHEMES, Url, _encode_host, parse_extension, parse_url
 
 if sys.platform == "wasi":
     # wasi don't support lazy import.
@@ -179,7 +179,7 @@ def _default_key_normalizer(
         if key in context and context[key] is not None:
             context[key] = frozenset(context[key].items())
 
-    if "disabled_svn" in context:
+    if context.get("disabled_svn") is not None:
         context["disabled_svn"] = frozenset(context["disabled_svn"])
 
     # The socket_options key may be a list and needs to be transformed into a
@@ -511,11 +511,7 @@ class PoolManager(RequestMethods):
                 supported_svn = extension.supported_svn()
 
                 # Keep extension restrictions local to this pool.
-                disabled_svn = (
-                    set(request_context["disabled_svn"])
-                    if "disabled_svn" in request_context
-                    else set()
-                )
+                disabled_svn = set(request_context.get("disabled_svn") or ())
 
                 if len(supported_svn) != 3:
                     if HttpVersion.h11 not in supported_svn:
@@ -1123,11 +1119,12 @@ class ProxyManager(PoolManager):
             str_proxy_url = proxy_url
         proxy = parse_url(str_proxy_url)
 
-        if proxy.scheme not in ("http", "https"):
+        if proxy.scheme not in ("http", "https", *_MASQUE_SCHEMES):
             raise ProxySchemeUnknown(proxy.scheme)
 
+        is_masque = proxy.scheme in _MASQUE_SCHEMES
         if not proxy.port:
-            port = port_by_scheme.get(proxy.scheme, 80)
+            port = 443 if is_masque else port_by_scheme.get(proxy.scheme, 80)
             proxy = proxy._replace(port=port)
 
         self.proxy = proxy
@@ -1144,12 +1141,16 @@ class ProxyManager(PoolManager):
         connection_pool_kw["_proxy_headers"] = self.proxy_headers
         connection_pool_kw["_proxy_config"] = self.proxy_config
 
-        if "disabled_svn" not in connection_pool_kw:
-            connection_pool_kw["disabled_svn"] = set()
-
-        connection_pool_kw["disabled_svn"].add(HttpVersion.h3)
-
         super().__init__(num_pools, headers, **connection_pool_kw)
+
+        if is_masque:
+            try:
+                from .contrib.masque import pool_classes
+            except ImportError as e:
+                raise ProxySchemeUnknown(proxy.scheme) from e
+            self.pool_classes_by_scheme = pool_classes(
+                proxy, self.proxy_config, asynchronous=False
+            )
 
     def connection_from_host(
         self,
@@ -1158,7 +1159,9 @@ class ProxyManager(PoolManager):
         scheme: str | None = "http",
         pool_kwargs: dict[str, typing.Any] | None = None,
     ) -> HTTPConnectionPool:
-        if scheme in {"https", "wss", "sse"}:
+        if scheme in {"https", "wss", "sse"} or (
+            self.proxy and self.proxy.scheme in _MASQUE_SCHEMES
+        ):
             return super().connection_from_host(
                 host, port, scheme, pool_kwargs=pool_kwargs
             )

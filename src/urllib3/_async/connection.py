@@ -68,7 +68,7 @@ from ..util.ssl_ import (
     resolve_ssl_version,
     HAS_NEVER_CHECK_COMMON_NAME,
 )
-from ..util.url import Url
+from ..util.url import _MASQUE_SCHEMES, Url
 from ..util.socket_state import is_established
 
 # Not a no-op, we're adding this to the namespace so it can be imported.
@@ -287,7 +287,7 @@ class AsyncHTTPConnection(AsyncHfaceBackend):
         # not using tunnelling.
         self._has_connected_to_proxy = bool(self.proxy)
 
-        if self._has_connected_to_proxy:
+        if self._has_connected_to_proxy and self.proxy_is_verified is None:
             self.proxy_is_verified = False
 
     @property
@@ -769,10 +769,12 @@ class AsyncHTTPSConnection(AsyncHTTPConnection):
         if ssl_context is not None:
             ssl_context = convert_ssl_ctx_nonstdlib(ssl_context)
 
-        if not is_capable_for_quic(ssl_context, ssl_maximum_version):
-            if disabled_svn is None:
-                disabled_svn = set()
-
+        if (
+            (proxy is not None and proxy.scheme not in _MASQUE_SCHEMES)
+            or HttpVersion.h3 not in self.supported_svn
+            or not is_capable_for_quic(ssl_context, ssl_maximum_version)
+        ):
+            disabled_svn = set(disabled_svn or ())
             disabled_svn.add(HttpVersion.h3)
 
         super().__init__(
@@ -857,7 +859,7 @@ class AsyncHTTPSConnection(AsyncHTTPConnection):
                     alpn_protocols.append("h2")
 
             # Do we need to establish a tunnel?
-            if self.proxy_is_tunneling:
+            if self.proxy_is_tunneling and not self._has_connected_to_proxy:
                 # We're tunneling to an HTTPS origin so need to do TLS-in-TLS.
                 if self._tunnel_scheme == "https":
                     self.sock = sock = await self._connect_tls_proxy(

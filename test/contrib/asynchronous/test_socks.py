@@ -9,6 +9,7 @@ import pytest
 from dummyserver.server import DEFAULT_CA, DEFAULT_CERTS
 from dummyserver.testcase import IPV4SocketDummyServerTestCase
 from test import SHORT_TIMEOUT
+from urllib3 import HttpVersion
 from urllib3.contrib import socks
 from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
 
@@ -773,6 +774,20 @@ class TestSOCKSWithTLS(IPV4SocketDummyServerTestCase):
 
 
 class TestSOCKSProxyManager:
+    @pytest.mark.asyncio
+    async def test_pool_options_cannot_enable_http3(self) -> None:
+        disabled = {HttpVersion.h2}
+        async with socks.AsyncSOCKSProxyManager(
+            "socks5h://proxy.test:1080", disabled_svn=disabled
+        ) as pm:
+            pool = await pm.connection_from_url("https://origin.test/")
+            assert pool.conn_kw["disabled_svn"] == {HttpVersion.h2, HttpVersion.h3}
+            other = await pm.connection_from_url(
+                "https://origin.test/", pool_kwargs={"disabled_svn": set()}
+            )
+            assert other.conn_kw["disabled_svn"] == {HttpVersion.h3}
+        assert disabled == {HttpVersion.h2}
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize("scheme", ["socks4", "socks4a", "socks5", "socks5h"])
     @pytest.mark.parametrize(

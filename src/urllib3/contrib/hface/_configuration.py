@@ -57,3 +57,4 @@ class QuicTLSConfig:
     idle_timeout: float = 300.0
 
     ech_config_list: bytes | None = None
+    tunneled: bool = False

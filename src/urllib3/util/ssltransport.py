@@ -23,6 +23,24 @@ _WriteBuffer = typing.Union[bytearray, memoryview]
 _ReturnValue = typing.TypeVar("_ReturnValue")
 
 
+def _wrap_bio(
+    context: ssl.SSLContext, hostname: str | None
+) -> tuple[typing.Any, ssl.MemoryBIO, ssl.MemoryBIO, ssl.SSLObject]:
+    # A per-pool backend may accept a foreign BIO but raise its own SSL errors.
+    backend = type(context).__module__.partition(".")[0]
+    preferred = sys.modules[backend] if backend in ("rtls", "utls", "ssl") else ssl
+    for module in dict.fromkeys((preferred, ssl, _stdlib_ssl or ssl)):
+        incoming, outgoing = module.MemoryBIO(), module.MemoryBIO()
+        try:
+            obj = context.wrap_bio(incoming, outgoing, server_hostname=hostname)
+        except TypeError:
+            continue
+        return module, incoming, outgoing, obj
+    raise TypeError(
+        f"SSLTransport could not find a compatible MemoryBIO for {type(context)}"
+    )
+
+
 class SSLTransport:
     """
     The SSLTransport wraps an existing socket and establishes an SSL connection.
@@ -63,31 +81,9 @@ class SSLTransport:
         self.suppress_ragged_eofs = suppress_ragged_eofs
         self.socket = socket
 
-        # Determine the correct MemoryBIO to use.  When a non-stdlib backend
-        # (rtls/utls) is the default ``ssl`` but the caller passes a stdlib
-        # SSLContext (or vice-versa), wrap_bio() will reject a foreign
-        # MemoryBIO with a TypeError. Try the default ``ssl`` first, then
-        # fall back to ``_stdlib_ssl``.
-        _bio_factories: list[type[ssl.MemoryBIO]] = [ssl.MemoryBIO]
-        if _stdlib_ssl is not None:
-            _bio_factories.append(_stdlib_ssl.MemoryBIO)
-        _bio_factories = list(dict.fromkeys(_bio_factories))
-        for _MemoryBIO in _bio_factories:
-            self.incoming: ssl.MemoryBIO = _MemoryBIO()
-            self.outgoing: ssl.MemoryBIO = _MemoryBIO()
-            try:
-                self.sslobj: ssl.SSLObject = ssl_context.wrap_bio(
-                    self.incoming, self.outgoing, server_hostname=server_hostname
-                )
-                self._ssl_module = ssl if _MemoryBIO is ssl.MemoryBIO else _stdlib_ssl
-                break
-            except TypeError:
-                continue
-        else:
-            raise TypeError(
-                "SSLTransport could not find a compatible MemoryBIO for "
-                f"the provided ssl_context ({type(ssl_context)})"
-            )
+        self._ssl_module, self.incoming, self.outgoing, self.sslobj = _wrap_bio(
+            ssl_context, server_hostname
+        )
 
         # Perform initial handshake.
         self._ssl_io_loop(self.sslobj.do_handshake)
@@ -100,6 +96,9 @@ class SSLTransport:
 
     def fileno(self) -> int:
         return self.socket.fileno()
+
+    def getpeername(self) -> typing.Any:
+        return self.socket.getpeername()
 
     @property
     def type(self) -> socket.SocketKind:

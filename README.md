@@ -88,10 +88,10 @@ those defaults into artificial deployment limits.
 - Support for gzip, deflate, brotli, and zstd encoding.
 - Support for Python/PyPy 3.7+, no compromise.
 - Automatic Connection Upgrade / Downgrade.
+- Proxy support for HTTP, SOCKS and MASQUE.
 - Early (Informational) Responses / Hints.
 - HTTP/1.1, HTTP/2 and HTTP/3 support.
 - WebSocket over HTTP/2+ (RFC8441).
-- Proxy support for HTTP and SOCKS.
 - Detailed connection inspection.
 - Post-Quantum Security & ECH.
 - HTTP/2 with prior knowledge.
@@ -164,26 +164,20 @@ integration, so applications should still run their own representative tests.
 
 ## Installation modes
 
-Choose how urllib3.future fits into your environment. Use drop-in mode to select
-it for existing `urllib3` imports, or cohabitation mode to keep upstream urllib3
-and use both projects side by side.
+All published wheels provide `urllib3_future`. Choose what existing code
+gets when it imports `urllib3`.
+
+| What you want | How to get it |
+|---|---|
+| Use urllib3.future for existing imports | Install the [default wheel](#drop-in-mode). The startup hook leaves upstream urllib3 1.x alone. |
+| Use upstream urllib3 2.x for one run | [Set `URLLIB3_NO_OVERRIDE=1` before Python starts](#use-upstream-for-one-run) (2.26.900 or later). |
+| Keep both packages separate on disk | Use a [source build or an isolation wheel](#cohabitation-mode). Both omit the startup hook. |
 
 In-place replacement is the default because we want existing integrations to
 work out of the box. Niquests extends Requests, whose ecosystem includes
 plugins that import urllib3 directly and exchange its objects and exceptions.
 Sharing one implementation preserves that compatibility without requiring
 users to adapt each integration.
-
-Other applications prefer to keep the two transports separate—for example,
-when Niquests is an indirect dependency and existing Requests integrations
-should continue using upstream urllib3. Cohabitation supports that choice
-explicitly. It retains urllib3.future's features, while extensions that exchange
-transport objects between the two implementations may need adaptation.
-
-| Mode         | Import                  | Effect                                                             | Appropriate when                                                                            |
-|--------------|-------------------------|--------------------------------------------------------------------|---------------------------------------------------------------------------------------------|
-| Drop-in      | `import urllib3`        | urllib3.future becomes the environment-wide urllib3 implementation | Applications, managed runtimes, and libraries intentionally standardizing on urllib3.future |
-| Cohabitation | `import urllib3_future` | Upstream urllib3 retains the `urllib3` namespace                   | Applications requiring strict namespace separation                                          |
 
 ### Drop-in mode
 
@@ -202,17 +196,35 @@ Then use the established import:
 import urllib3
 ```
 
-This is an environment-wide transport selection. Packages in the same Python
-environment that import `urllib3` will use urllib3.future too.
+Starting in 2.26.900, the [startup hook](#namespace-selection) creates or
+repairs `urllib3/` when Python starts. If upstream urllib3 1.x is installed,
+the hook leaves it in place. Use `import urllib3_future` to access the fork
+in that environment.
+
+### Use upstream for one run
+
+With the default wheel (2.26.900 or later) and upstream urllib3 2.x installed,
+you can select upstream when you launch your application on Linux or macOS.
+
+```bash
+URLLIB3_NO_OVERRIDE=1 python app.py
+```
+
+The hook skips replacement and uses a verified copy of upstream when available.
+This affects the process and any children that inherit the setting. The files
+under `urllib3/` stay in place. After an upgrade from an older wheel, there
+may be no copy to load and `import urllib3` can still select the fork. See the
+[cohabitation guide](https://urllib3future.readthedocs.io/en/latest/cohabitation.html#use-upstream-for-one-run)
+for Windows commands, verification and recovery.
 
 ### Cohabitation mode
 
-**You can use urllib3.future while keeping upstream urllib3 in place.**
-Cohabitation is a supported installation mode, available through two routes:
+For separate packages in every process, choose one of these installations.
+Neither includes a startup hook or requires a runtime setting.
 
 | Route | How you choose it | What it installs |
 |-------|-------------------|------------------|
-| Source distribution from PyPI | Select a source build and set `URLLIB3_NO_OVERRIDE=1` | Only `urllib3_future`, without a `.pth` startup hook |
+| Source distribution from PyPI | Set `URLLIB3_NO_OVERRIDE=1` **during the build** | Only `urllib3_future` |
 | Prebuilt alternative wheel | Select a `+isolation` release from the project's [isolation index](https://jawah.github.io/urllib3.future/isolation/) | The same separate package, already built, with a verifiable attestation |
 
 Both routes keep `import urllib3` pointing to upstream urllib3 when it is
@@ -220,9 +232,9 @@ installed. Niquests uses `urllib3_future`; Requests and other libraries that
 import `urllib3` continue using upstream. The fork's HTTP/2, HTTP/3 and async
 APIs remain available through its own namespace.
 
-Start with a fresh environment, expand your package manager, and choose one
-route. For prebuilt wheels, select a release listed in the isolation index; the pip
-example below uses `2.25.900+isolation` once that version is available.
+Start with a fresh environment and expand your package manager below.
+For prebuilt wheels, replace the example pin `2.25.900+isolation` with a
+release listed in the isolation index.
 
 <details>
 <summary><strong>pip</strong></summary>
@@ -388,10 +400,6 @@ persistent requirements, upgrade instructions, and checks you
 can run to verify the installation. The [Niquests cohabitation FAQ](https://niquests.readthedocs.io/en/latest/community/faq.html#cohabitation)
 also covers source builds with pip, Poetry, PDM, and uv.
 
-The environment variable is a **build-time choice**; it does not change an
-already-installed wheel. Keep your chosen recipe in your project and CI so
-future installations preserve the same namespace separation.
-
 ## Depending on urllib3.future from a library
 
 A PyPI library can depend on urllib3.future when its supported transport
@@ -415,6 +423,14 @@ urllib3.future as their intended runtime.
 
 ## Namespace selection
 
+With 2.26.900, we're proud to introduce what we believe is a first on PyPI.
+urllib3.future can **replace upstream urllib3 2.x on disk at Python startup
+and automatically restore the verified original after you uninstall the fork**.
+
+With that verified copy, you can also [switch `import urllib3` back to upstream
+for one run](#use-upstream-for-one-run) **without reinstalling anything**.
+In the same process, `import urllib3_future` still loads the fork.
+
 Python packaging has no standard mechanism for one distribution to declare
 that it is a compatible replacement for another distribution while satisfying
 existing imports of the original package.
@@ -425,27 +441,19 @@ and type annotations. A separate namespace preserves isolation, but objects
 from `urllib3` and `urllib3_future` no longer share identity. Existing packages
 that import `urllib3` directly would also continue using the upstream transport.
 
-The default wheel includes both `urllib3` and `urllib3_future`. It also includes
-a small, inspectable `.pth` startup script. If files from upstream urllib3 and
-urllib3.future are mixed in the same `urllib3` package directory, the script
-recreates that directory from the authoritative `urllib3_future` copy before
-application imports begin.
+The default wheel ships the package only under `urllib3_future/`.
+Python runs [the bootstrap](https://github.com/jawah/urllib3.future/blob/main/_urllib3_future_bootstrap.py)
+through `.pth` or `.start`. It checks for an existing installation, saves a
+verified copy of upstream 2.x when possible, and copies the fork into
+`urllib3/` for existing imports and static tools. Neither distribution's
+`RECORD` is edited.
 
-The mechanism:
-
-- Does not patch `sys.modules`.
-- Does not depend on application import order.
-- Leaves a physical `urllib3` package visible to Python, IDEs, type checkers, packagers, and static analysis tools.
-- Becomes a no-op once the environment is consistent.
-- Is excluded entirely from cohabitation builds.
-
-The implementation is available in
-[`urllib3_future.pth`](https://github.com/jawah/urllib3.future/blob/main/urllib3_future.pth)
-and
-[`hatch_build.py`](https://github.com/jawah/urllib3.future/blob/main/hatch_build.py).
-
-This behavior is intentional, environment-wide, and reversible through the
-documented cohabitation installation mode.
+After a successful replacement with a verified backup, the bootstrap activates
+a [one-time cleanup hook](https://github.com/jawah/urllib3.future/blob/main/_urllib3_future_cleanup.noop-py).
+Its three files remain after uninstall so the next Python startup can restore
+upstream 2.x, even if the package manager removed the fork's dependencies.
+The hook then removes its own files. See [how recovery works](https://urllib3future.readthedocs.io/en/latest/cohabitation.html#cohabitation-recovery)
+or use [cohabitation mode](#cohabitation-mode) to keep both packages separate.
 
 ## Compatibility policy
 
@@ -501,9 +509,8 @@ The compatibility objective is that existing code using `import urllib3`
 continues to work without adapters or runtime injection.
 
 Python packaging has no standard concept of one distribution replacing
-another. The default wheel therefore makes namespace selection before
-application imports begin. This choice applies to the environment, not one
-individual dependency.
+another. The default wheel selects the implementation at Python startup.
+All dependencies importing `urllib3` in that process share the same choice.
 
 Cohabitation mode is available when strict namespace separation is preferred.
 
@@ -521,8 +528,8 @@ drop-in replacement and strict cohabitation.
 Runtime injection through `sys.modules` makes behavior depend on import order
 and hides namespace selection inside application code.
 
-The installation-time strategy runs before application imports and leaves a
-physical package visible to static and runtime tooling.
+The startup hook runs before application imports and leaves a physical
+package visible to static and runtime tooling.
 
 ### Is urllib3.future fully compatible with urllib3?
 
@@ -564,11 +571,9 @@ not compromise protocol correctness or security.
 
 ### Can upstream urllib3 and urllib3.future coexist?
 
-Yes. Cohabitation mode leaves upstream urllib3 behind `import urllib3` and
-provides the fork through `import urllib3_future`. Choose a source build with
-`URLLIB3_NO_OVERRIDE=1` or a prebuilt `+isolation` wheel. Both omit the `.pth` startup
-hook. The [cohabitation guide](https://urllib3future.readthedocs.io/en/latest/cohabitation.html) walks through installation,
-verification, and upgrades for both routes.
+Yes. You can [select upstream for one run](#use-upstream-for-one-run) or
+[keep both packages separate](#cohabitation-mode) for the entire environment.
+Use `import urllib3_future` for the fork in either case.
 
 ### What are the known platform boundaries?
 
@@ -638,11 +643,15 @@ because it independently implements the interface of a widely deployed and
 actively maintained project, while supporting both drop-in replacement and
 strict namespace separation.
 
-The novelty is therefore not the idea that an interface can have more than one
-implementation. The difficult part is sustaining compatibility with urllib3's
-documented API, historical behavior, downstream integrations, object identity,
-and frequently used internal interfaces while continuing to evolve the
-transport architecture.
+In November 2026, [py-code.org's study of Python startup hooks](https://py-code.org/blog/python-pth-files-pypi/#startup-hooks-that-change-other-packages)
+documented how urllib3.future copied its files into `urllib3/`. The researchers
+[examined version 2.25.906](https://github.com/pypi-data/blog/blob/main/python-pth-files-pypi/results/checks.jsonl#L700).
+Version 2.26.900 adds [automatic restoration](#namespace-selection), so you can
+return to the same verified upstream release without downloading it again.
+
+The difficult part is sustaining compatibility with urllib3's documented API,
+historical behavior, downstream integrations, object identity, and frequently
+used internal interfaces while continuing to evolve the transport architecture.
 
 Anyone may implement the urllib3 interface in principle. In practice, doing so
 requires accepting its accumulated compatibility constraints as release
@@ -824,11 +833,17 @@ In July 2026, urllib3 [appointed](https://github.com/urllib3/urllib3/issues/3000
 dedicated developer to [pursue an HTTP/2 implementation](https://github.com/urllib3/urllib3/pull/5278) after rejecting the idea that outside collaborators
 would help, especially in the LLM-led contribution era. At the time of writing,
 the implementation remains at the prototype stage. The project's Open Collective
-records two expenses for
-[HTTP/2 research, 18 July–10 September 2026](https://opencollective.com/urllib3/expenses/345507)
-and [HTTP/2 research, 10 September–10 October 2026](https://opencollective.com/urllib3/expenses/351560).
+records 4 expenses for externally contributed http/2:
+
+- [HTTP/2 research, 18 July–10 September 2026](https://opencollective.com/urllib3/expenses/345507) $1,900
+- [HTTP/2 research, 10 September–10 October 2026](https://opencollective.com/urllib3/expenses/351560) $2,400
+- [HTTP/2 research, 21 October–22 November 2026](https://opencollective.com/urllib3/expenses/356508) $2,900
+- [HTTP/2 research, 25 November–11 December 2026](https://opencollective.com/urllib3/expenses/360926) $1,100
+  - $8,300 excluding parallel maintenance expenses on the same period of $16,142. Reaching $24,442 in total.
+
 So far, no public upstream urllib3 roadmap has described plans beyond a
 synchronous HTTP/2 implementation or provided an estimated delivery date.
+urllib3 maintainers vouched for a [$40,000 funding](https://opencollective.com/urllib3/updates/urllib3-is-fundraising-for-http-2-support) initially to cover http/2 implementation.
 
 urllib3.future remains grateful for the foundation built by urllib3's
 maintainers and contributors. Applicable upstream fixes and security patches

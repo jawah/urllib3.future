@@ -16,6 +16,7 @@ if typing.TYPE_CHECKING:
 
 from ..exceptions import IncompleteRead, InvalidHeader, ProtocolError
 from .._collections import HTTPHeaderDict
+from ..contrib.anytls import ssl
 from .._constant import (
     DEFAULT_BLOCKSIZE,
     DEFAULT_KEEPALIVE_DELAY,
@@ -60,7 +61,14 @@ class ConnectionInfo:
             dict[str, int | tuple[tuple[str, str], ...] | tuple[str, ...] | str] | None
         ) = None
 
-        #: The IP address used to reach the remote peer (not the proxy), that was yield by your resolver.
+        #: Certificates available from the TLS backend, leaf first. The root may be absent.
+        self.full_chain_certificates_der: tuple[bytes, ...] | None = None
+        #: Parsed certificates in the same order, with None for DER-only entries.
+        self.full_chain_certificate_dict: (
+            tuple[dict[str, typing.Any] | None, ...] | None
+        ) = None
+
+        #: The socket peer's IP address and port, which may be the proxy's.
         self.destination_address: tuple[str, int] | None = None
 
         #: The TLS cipher used to secure the exchanges (not the proxy)
@@ -75,6 +83,43 @@ class ConnectionInfo:
         self.tls_ech_accepted: bool | None = None
         #: Time taken to encode and send the whole request through the socket.
         self.request_sent_latency: timedelta | None = None
+
+    def _set_verified_chain(self, chain: typing.Sequence[typing.Any] | None) -> None:
+        """Normalize the chain returned by the pool's TLS backend."""
+        if chain is None:
+            return
+
+        certificates = []
+        for index, cert in enumerate(chain):
+            # getpeercert() already supplied the leaf on most backends.
+            der = self.certificate_der if index == 0 else None
+            info = self.certificate_dict if index == 0 else None
+            if der is None:
+                data = cert if isinstance(cert, bytes) else cert.public_bytes()
+                der = (
+                    data if isinstance(data, bytes) else ssl.PEM_cert_to_DER_cert(data)
+                )
+            if not info and hasattr(cert, "get_info"):
+                try:
+                    info = cert.get_info()
+                except (ValueError, OSError, OverflowError):
+                    info = None
+            certificates.append((der, info))
+        self._set_certificate_chain(certificates)
+
+    def _set_certificate_chain(
+        self, chain: typing.Sequence[tuple[bytes, dict[str, typing.Any] | None]]
+    ) -> None:
+        """Keep the leaf and issuer fields aligned with the full chain."""
+        if not chain:
+            return
+
+        self.full_chain_certificates_der = tuple(der for der, _ in chain)
+        self.full_chain_certificate_dict = tuple(info for _, info in chain)
+        self.certificate_der, self.certificate_dict = chain[0]
+        self.issuer_certificate_der, self.issuer_certificate_dict = (
+            chain[1] if len(chain) > 1 else (None, None)
+        )
 
     def __repr__(self) -> str:
         return str(

@@ -10,6 +10,7 @@ from .._constant import (
     DEFAULT_BACKGROUND_WATCH_WINDOW,
     DEFAULT_TCP_KEEPALIVE_ATTEMPT_COUNT,
 )
+from ..contrib.ssa._gro import _MSG_TOO_BIG_ERRNOS
 
 if typing.TYPE_CHECKING:
     from ..contrib.ssa import AsyncSocket
@@ -141,7 +142,8 @@ def is_established(sock: socket.socket | AsyncSocket | SSLTransport) -> bool:
     try:
         err = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
         if err != 0:
-            return False
+            # A rejected QUIC MTU probe can leave a pending UDP error.
+            return err in _MSG_TOO_BIG_ERRNOS and sock.type == socket.SOCK_DGRAM
     except OSError:
         return False
 

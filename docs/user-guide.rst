@@ -12,9 +12,11 @@ urllib3 can be installed with `pip <https://pip.pypa.io>`_
 
   $ python -m pip install urllib3.future
 
-This selects urllib3.future for ``import urllib3`` throughout the environment.
-To keep upstream urllib3 and use the fork through ``import urllib3_future``,
-follow the :doc:`cohabitation` guide.
+By default, the startup hook makes urllib3.future available as ``urllib3``
+unless upstream urllib3 1.x is installed. To use the fork explicitly with
+the examples below, write ``import urllib3_future as urllib3``. See
+:doc:`cohabitation` to select upstream for one run or keep both packages
+separate.
 
 HTTP/2 and HTTP/3 support
 -------------------------

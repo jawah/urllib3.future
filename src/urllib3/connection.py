@@ -45,6 +45,7 @@ from .exceptions import (
     NewConnectionError,
     ProxyError,
     ResponseNotReady,
+    SSLError,
 )
 from .util import SKIP_HEADER, SKIPPABLE_HEADERS
 from .util.request import body_to_chunks
@@ -60,7 +61,7 @@ from .util.ssl_ import (
     ssl_wrap_socket,
 )
 from .util.ssl_match_hostname import CertificateError, match_hostname
-from .util.url import Url
+from .util.url import _MASQUE_SCHEMES, Url
 from .util.socket_state import is_established
 
 # Not a no-op, we're adding this to the namespace so it can be imported.
@@ -290,7 +291,7 @@ class HTTPConnection(HfaceBackend):
         # not using tunnelling.
         self._has_connected_to_proxy = bool(self.proxy)
 
-        if self._has_connected_to_proxy:
+        if self._has_connected_to_proxy and self.proxy_is_verified is None:
             self.proxy_is_verified = False
 
     @property
@@ -732,10 +733,12 @@ class HTTPSConnection(HTTPConnection):
         if ssl_context is not None:
             ssl_context = convert_ssl_ctx_nonstdlib(ssl_context)
 
-        if not is_capable_for_quic(ssl_context, ssl_maximum_version):
-            if disabled_svn is None:
-                disabled_svn = set()
-
+        if (
+            (proxy is not None and proxy.scheme not in _MASQUE_SCHEMES)
+            or HttpVersion.h3 not in self.supported_svn
+            or not is_capable_for_quic(ssl_context, ssl_maximum_version)
+        ):
+            disabled_svn = set(disabled_svn or ())
             disabled_svn.add(HttpVersion.h3)
 
         super().__init__(
@@ -806,7 +809,7 @@ class HTTPSConnection(HTTPConnection):
             is False
         ):
             server_hostname: str = self.host
-            tls_in_tls = False
+            tls_in_tls = self._tunnel_scheme == "masque"
 
             alpn_protocols: list[str] = []
 
@@ -820,7 +823,7 @@ class HTTPSConnection(HTTPConnection):
                     alpn_protocols.append("h2")
 
             # Do we need to establish a tunnel?
-            if self.proxy_is_tunneling:
+            if self.proxy_is_tunneling and not self._has_connected_to_proxy:
                 # We're tunneling to an HTTPS origin so need to do TLS-in-TLS.
                 if self._tunnel_scheme == "https":
                     self.sock = sock = self._connect_tls_proxy(
@@ -1131,7 +1134,14 @@ def _match_hostname(
         raise
 
 
-def _wrap_proxy_error(err: Exception, proxy_scheme: str | None) -> ProxyError:
+def _wrap_proxy_error(
+    err: Exception, proxy_scheme: str | None
+) -> ProxyError | SSLError:
+    # MASQUE wraps proxy TLS failures when opening the tunnel. An origin TLS
+    # alert can close HTTP/3 and clear has_connected_to_proxy before we get here.
+    if proxy_scheme in _MASQUE_SCHEMES and isinstance(err, SSLError):
+        return err
+
     # Look for the phrase 'wrong version number', if found
     # then we should warn the user that we're very sure that
     # this proxy is HTTP-only and they have a configuration issue.

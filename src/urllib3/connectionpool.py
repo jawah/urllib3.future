@@ -394,6 +394,9 @@ class HTTPConnectionPool(ConnectionPool, RequestMethods):
         # A protocol downgrade applies only to this origin pool.
         if "disabled_svn" in conn_kw:
             conn_kw["disabled_svn"] = set(conn_kw["disabled_svn"] or ())
+        # HTTP and SOCKS proxies are TCP-only. MASQUE consumes _proxy in its own pool.
+        if self.proxy is not None or "_socks_options" in conn_kw:
+            conn_kw.setdefault("disabled_svn", set()).add(HttpVersion.h3)
         self.conn_kw = conn_kw
 
         if self.proxy:

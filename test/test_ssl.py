@@ -10,7 +10,10 @@ from unittest import mock
 import pytest
 import trustme
 
+from urllib3 import ConnectionInfo
+from urllib3._async.connection import AsyncHTTPSConnection
 from urllib3._constant import MOZ_INTERMEDIATE_CIPHERS
+from urllib3.connection import HTTPSConnection
 from urllib3.contrib.anytls import ssl as active_ssl
 from urllib3.exceptions import ProxySchemeUnsupported, SSLError
 from urllib3.util import ssl_
@@ -93,6 +96,140 @@ def tls_reader() -> ssl.SSLObject:
 
 
 class TestSSL:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("pem", [True, False])
+    async def test_verified_chain_from_another_backend(self, pem: bool) -> None:
+        ca = trustme.CA()
+        root = ssl.PEM_cert_to_DER_cert(ca.cert_pem.bytes().decode())
+        intermediate = ca.create_child_ca().cert_pem.bytes().decode()
+        der = ssl.PEM_cert_to_DER_cert(intermediate)
+        leaf, issuer = mock.Mock(), mock.Mock()
+        issuer.public_bytes.return_value = intermediate if pem else der
+        tls = mock.Mock(spec=ssl.SSLSocket)
+        tls._sslobj = mock.Mock()
+        tls._sslobj.get_verified_chain.return_value = [leaf, issuer, root]
+        tls._sslobj.cipher.return_value = None
+        tls.getpeercert.side_effect = lambda binary_form: (
+            b"leaf" if binary_form else None
+        )
+        tls.cipher.return_value = None
+
+        conn = HTTPSConnection("localhost")
+        conn.sock = tls
+        conn._post_conn()
+        async_conn = AsyncHTTPSConnection("localhost")
+        async_conn.sock = mock.Mock(sslobj=tls)
+        await async_conn._post_conn()
+        for info in (conn.conn_info, async_conn.conn_info):
+            assert info is not None
+            assert info.certificate_dict is leaf.get_info.return_value
+            assert info.issuer_certificate_der == der
+            assert info.issuer_certificate_dict is issuer.get_info.return_value
+            assert info.full_chain_certificates_der == (b"leaf", der, root)
+            assert info.full_chain_certificate_dict == (
+                info.certificate_dict,
+                info.issuer_certificate_dict,
+                None,
+            )
+        leaf.public_bytes.assert_not_called()
+
+    def test_tunnel_chain_includes_parsed_issuer(
+        self, tls_reader: ssl.SSLObject
+    ) -> None:
+        if not hasattr(getattr(tls_reader, "_sslobj", None), "get_verified_chain"):
+            pytest.skip("TLS backend does not expose a verified chain")
+
+        conn = HTTPSConnection("localhost")
+        conn.sock = mock.Mock(sslobj=tls_reader, getpeercert=tls_reader.getpeercert)
+        conn._post_conn()
+        info = conn.conn_info
+        assert info is not None
+        assert info.full_chain_certificates_der == (
+            tls_reader.getpeercert(binary_form=True),
+            info.issuer_certificate_der,
+        )
+        assert info.full_chain_certificate_dict is not None
+        assert info.full_chain_certificate_dict[1] is info.issuer_certificate_dict
+        assert info.issuer_certificate_dict is not None
+        assert info.certificate_dict is not None
+        assert (
+            info.issuer_certificate_dict["subject"] == info.certificate_dict["issuer"]
+        )
+
+    def test_verified_chain_raw_der_and_missing_issuer(self) -> None:
+        info = ConnectionInfo()
+        info._set_verified_chain(None)
+        info._set_verified_chain([])
+        assert info.full_chain_certificates_der is None
+        assert info.full_chain_certificate_dict is None
+        info._set_verified_chain([b"leaf"])
+        assert info.full_chain_certificates_der == (b"leaf",)
+        assert info.full_chain_certificate_dict == (None,)
+        assert info.issuer_certificate_der is None
+        info._set_verified_chain([b"leaf", b"issuer"])
+        assert info.issuer_certificate_der == b"issuer"
+        assert info.issuer_certificate_dict is None
+        assert info.full_chain_certificate_dict == (None, None)
+
+    def test_chain_keeps_der_when_intermediate_cannot_be_decoded(self) -> None:
+        issuer = mock.Mock()
+        issuer.public_bytes.return_value = b"issuer"
+        issuer.get_info.side_effect = ValueError
+        root = mock.Mock()
+        root.public_bytes.return_value = b"root"
+        info = ConnectionInfo()
+        info._set_verified_chain([b"leaf", issuer, root])
+        assert info.full_chain_certificates_der == (b"leaf", b"issuer", b"root")
+        assert info.full_chain_certificate_dict == (
+            None,
+            None,
+            root.get_info.return_value,
+        )
+
+    def test_quic_chain_with_multiple_issuers(self) -> None:
+        pytest.importorskip("qh3")
+        from qh3.tls import load_pem_x509_certificates
+
+        from urllib3.contrib.hface._configuration import QuicTLSConfig
+        from urllib3.contrib.hface.protocols._protocols import OverQUICProtocol
+        from urllib3.contrib.hface.protocols.http3 import HTTP3ProtocolAioQuicImpl
+
+        ca = trustme.CA().create_child_ca().create_child_ca()
+        cert = ca.issue_cert("localhost", "127.0.0.1", "::1")
+        pems = cert.cert_chain_pems
+        peer, first, second = load_pem_x509_certificates(
+            b"".join(p.bytes() for p in pems)
+        )
+        protocol = HTTP3ProtocolAioQuicImpl(
+            remote_address=("127.0.0.1", 443),
+            server_name="localhost",
+            tls_config=QuicTLSConfig(insecure=True),
+        )
+        quic = mock.Mock()
+        protocol._quic = quic
+        quic.get_peercert.return_value = peer
+        quic.get_issuercerts.return_value = [first, second]
+        chain = protocol.get_certificate_chain()
+        assert [der for der, _ in chain] == [
+            ssl.PEM_cert_to_DER_cert(p.bytes().decode()) for p in pems
+        ]
+        assert all(parsed and parsed["subject"] for _, parsed in chain)
+        assert OverQUICProtocol.get_certificate_chain(protocol) == chain[:2]
+
+        with mock.patch.object(
+            type(first),
+            "get_ocsp_endpoints",
+            side_effect=[[], [b"URI(http://ocsp.invalid)"], ValueError],
+        ):
+            _, issuer, last = protocol.get_certificate_chain()
+        assert issuer[1] is not None
+        assert issuer[1]["OCSP"] == ("http://ocsp.invalid",)
+        assert last == (second.public_bytes(), None)
+
+        quic.get_issuercerts.return_value = []
+        assert protocol.get_certificate_chain() == chain[:1]
+        assert OverQUICProtocol.get_certificate_chain(protocol) == chain[:1]
+
     @pytest.mark.parametrize(
         "value,expected",
         [
@@ -350,6 +487,25 @@ class TestSSL:
 
         context.load_default_certs.assert_not_called()
         context.set_ciphers.assert_not_called()
+
+    @pytest.mark.parametrize("ciphers", [None, MOZ_INTERMEDIATE_CIPHERS])
+    def test_recommended_ciphers_preserve_utls_profile(
+        self, monkeypatch: pytest.MonkeyPatch, ciphers: str | None
+    ) -> None:
+        context = mock.Mock(options=0)
+        context.cert_store_stats.return_value = {"x509_ca": 1}
+        monkeypatch.setattr(ssl_, "BACKEND", "utls")
+        monkeypatch.setattr(ssl_, "IS_NONSTDLIB", True)
+        monkeypatch.setattr(ssl_, "SSLContext", lambda protocol: context)
+
+        ssl_.ssl_wrap_socket(mock.Mock(), ciphers=ciphers, use_recommended_ciphers=True)
+
+        if ciphers is None:
+            context.set_fingerprint.assert_called_once_with("chrome:stable")
+            context.set_ciphers.assert_not_called()
+        else:
+            context.set_fingerprint.assert_not_called()
+            context.set_ciphers.assert_called_with(ciphers)
 
     def test_wrap_socket_given_ca_certs_no_load_default_certs(
         self, monkeypatch: pytest.MonkeyPatch

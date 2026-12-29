@@ -27,7 +27,9 @@ RUN uv venv --python 3.12 /app/.venv
 ENV VIRTUAL_ENV=/app/.venv
 ENV PATH="/app/.venv/bin:$PATH"
 
-COPY pyproject.toml LICENSE.txt README.md hatch_build.py dev-requirements.txt urllib3_future.pth ./
+COPY pyproject.toml LICENSE.txt README.md dev-requirements.txt ./
+COPY hatch_build.py _urllib3_future_bootstrap.py urllib3_future.pth urllib3_future.start \
+    _urllib3_future_cleanup.noop-py urllib3_future_cleanup.noop-pth urllib3_future_cleanup.noop-start ./
 COPY ./src/urllib3 src/urllib3/
 COPY ./test test/
 COPY ./dummyserver dummyserver/

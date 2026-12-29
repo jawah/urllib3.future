@@ -45,7 +45,7 @@ classifiers = [
 requires-python = ">=3.7"
 dynamic = ["version"]
 dependencies = [
-  "qh3>=1.5.4,<3.0.0; (platform_python_implementation != 'CPython' or python_full_version > '3.7.10') and (platform_system == 'Darwin' or platform_system == 'Windows' or platform_system == 'Linux') and (platform_machine == 'x86_64' or platform_machine == 's390x' or platform_machine == 'armv7l' or platform_machine == 'ppc64le' or platform_machine == 'ppc64' or platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'arm64' or platform_machine == 'ARM64' or platform_machine == 'x86' or platform_machine == 'i686' or platform_machine == 'riscv64' or platform_machine == 'riscv64gc') and (platform_python_implementation == 'CPython' or (platform_python_implementation == 'PyPy' and python_version < '3.12'))",
+  "qh3>=2.1.0,<3.0.0; (platform_python_implementation != 'CPython' or python_full_version > '3.7.10') and (platform_system == 'Darwin' or platform_system == 'Windows' or platform_system == 'Linux') and (platform_machine == 'x86_64' or platform_machine == 's390x' or platform_machine == 'armv7l' or platform_machine == 'ppc64le' or platform_machine == 'ppc64' or platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'arm64' or platform_machine == 'ARM64' or platform_machine == 'x86' or platform_machine == 'i686' or platform_machine == 'riscv64' or platform_machine == 'riscv64gc') and (platform_python_implementation == 'CPython' or (platform_python_implementation == 'PyPy' and python_version < '3.12'))",
   "h11>=0.11.0,<1.0.0",
   "jh2>=5.0.3,<6.0.0",
 ]
@@ -63,7 +63,7 @@ socks = [
   "python-socks>=2,<=2.8.1",
 ]
 qh3 = [
-  "qh3>=1.5.4,<3.0.0",
+  "qh3>=2.1.0,<3.0.0",
 ]
 ws = [
   "wsproto>=1.2,<2",
@@ -195,13 +195,19 @@ include = [
   "/traefik/patched.Dockerfile",
   "/traefik/haproxy.cfg",
   "/urllib3_future.pth",
+  "/urllib3_future.start",
+  "/_urllib3_future_bootstrap.py",
+  "/_urllib3_future_cleanup.noop-py",
+  "/urllib3_future_cleanup.noop-pth",
+  "/urllib3_future_cleanup.noop-start",
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = [
-    "src/urllib3",
-    "src/urllib3_future",
-]
+dev-mode-dirs = ["src"]
+only-include = ["src/urllib3"]
+
+[tool.hatch.build.targets.wheel.sources]
+"src/urllib3" = "urllib3_future"
 
 [tool.hatch.build.hooks.custom]
 

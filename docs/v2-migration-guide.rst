@@ -25,11 +25,10 @@ their imports:
     print(urllib3.__version__)
     print(urllib3.__file__)
 
-This is an environment-wide replacement. If upstream urllib3 must remain in
-use by other dependencies, follow :doc:`cohabitation` to install an isolated
-wheel or build an isolated source distribution. In that mode, application code
-selects the fork with ``import urllib3_future``. A runtime environment variable
-does not convert an already-installed default wheel into an isolated one.
+Starting with 2.26.900, the default wheel leaves upstream urllib3 1.x in
+place. With upstream 2.x installed, you can :ref:`select upstream for one
+run <cohabitation-runtime>`. To keep the packages separate on disk, follow
+:doc:`cohabitation`. In either case, use ``import urllib3_future`` for the fork.
 
 The two distributions are not interchangeable dependency names to Python's
 package resolver. Check the resolved environment and run your application's

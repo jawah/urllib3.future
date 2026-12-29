@@ -7,7 +7,7 @@ import typing
 from datetime import datetime, timezone
 from functools import lru_cache, partial
 
-from ..contrib.anytls import ssl, Certificate
+from ..contrib.anytls import ssl
 
 from .._collections import HTTPHeaderDict
 from .._constant import (
@@ -280,7 +280,9 @@ class HfaceBackend(BaseBackend):
 
         upgradable_svn: HttpVersion | None = None
 
-        if is_plain_socket:
+        if is_plain_socket or (
+            self._tunnel_scheme == "masque" and self.scheme == "http"
+        ):
             if is_h2_disabled or self._svn == HttpVersion.h2:
                 if is_successful_response:
                     self.__alt_svc_checked = True
@@ -457,6 +459,7 @@ class HfaceBackend(BaseBackend):
                     pass
 
         self.__custom_tls_settings = QuicTLSConfig(
+            tunneled=self._tunnel_scheme == "masque",
             insecure=allow_insecure,
             cafile=ca_certs,
             capath=ca_cert_dir,
@@ -619,37 +622,12 @@ class HfaceBackend(BaseBackend):
                 self.conn_info.destination_address = None
                 cipher_tuple = sslobj.cipher()  # type: ignore[union-attr]
 
-                # Python 3.10+
+                # SSLTransport wraps an SSLObject whose public chain only has DER.
+                if hasattr(self.sock, "sslobj"):
+                    sslobj = getattr(sslobj, "_sslobj", sslobj)
                 if hasattr(sslobj, "get_verified_chain"):
                     chain = sslobj.get_verified_chain()  # type: ignore[union-attr]
-
-                    cert_in_chain_count: int = len(chain)
-                    parsed_certs: bool = (
-                        all(isinstance(crt, Certificate) for crt in chain)
-                        if Certificate is not None
-                        else False
-                    )
-
-                    if parsed_certs:
-                        if not self.conn_info.certificate_dict and cert_in_chain_count:
-                            self.conn_info.certificate_dict = chain[0].get_info()
-
-                        if cert_in_chain_count > 1:
-                            issuer_public_bytes = chain[1].public_bytes()
-                            if isinstance(issuer_public_bytes, bytes):
-                                self.conn_info.issuer_certificate_der = (
-                                    issuer_public_bytes
-                                )
-                            elif hasattr(ssl, "PEM_cert_to_DER_cert"):
-                                self.conn_info.issuer_certificate_der = (
-                                    ssl.PEM_cert_to_DER_cert(issuer_public_bytes)
-                                )
-                            self.conn_info.issuer_certificate_dict = chain[1].get_info()
-                    elif (
-                        cert_in_chain_count > 1
-                        and not self.conn_info.issuer_certificate_der
-                    ):
-                        self.conn_info.issuer_certificate_der = chain[1]
+                    self.conn_info._set_verified_chain(chain)
 
             elif hasattr(
                 self.sock, "getpeercert"
@@ -777,22 +755,13 @@ class HfaceBackend(BaseBackend):
 
         #: Populating ConnectionInfo using QUIC TLS interfaces
         if isinstance(self._protocol, HTTPOverQUICProtocol):
-            self.conn_info.certificate_der = self._protocol.getpeercert(
-                binary_form=True
-            )
-            self.conn_info.certificate_dict = self._protocol.getpeercert(
-                binary_form=False
+            self.conn_info._set_certificate_chain(
+                self._protocol.get_certificate_chain()
             )
             self.conn_info.destination_address = self.sock.getpeername()[:2]
             self.conn_info.cipher = self._protocol.cipher()
             self.conn_info.tls_ech_accepted = self._protocol.ech_accepted()
             self.conn_info.tls_version = ssl.TLSVersion.TLSv1_3
-            self.conn_info.issuer_certificate_dict = self._protocol.getissuercert(
-                binary_form=False
-            )
-            self.conn_info.issuer_certificate_der = self._protocol.getissuercert(
-                binary_form=True
-            )
 
         if (
             self.conn_info.certificate_der
@@ -1103,7 +1072,7 @@ class HfaceBackend(BaseBackend):
                                     sock,
                                     blocksize,
                                     gro=gro_enabled,
-                                    burst=True,
+                                    burst=self._tunnel_scheme != "masque",
                                     read_ahead=self._dgram_read_ahead,
                                 )
                                 if not data_in:  # An empty UDP datagram is not EOF.

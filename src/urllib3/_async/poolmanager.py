@@ -32,7 +32,7 @@ from ..util.proxy import connection_requires_http_tunnel
 from ..util.request import NOT_FORWARDABLE_HEADERS
 from ..util.retry import Retry
 from ..util.traffic_police import UnavailableTraffic
-from ..util.url import Url, _encode_host, parse_extension, parse_url
+from ..util.url import _MASQUE_SCHEMES, Url, _encode_host, parse_extension, parse_url
 from .connectionpool import AsyncHTTPConnectionPool, AsyncHTTPSConnectionPool
 from .response import AsyncHTTPResponse
 
@@ -345,11 +345,7 @@ class AsyncPoolManager(AsyncRequestMethods):
                 supported_svn = extension.supported_svn()
 
                 # Keep extension restrictions local to this pool.
-                disabled_svn = (
-                    set(request_context["disabled_svn"])
-                    if "disabled_svn" in request_context
-                    else set()
-                )
+                disabled_svn = set(request_context.get("disabled_svn") or ())
 
                 if len(supported_svn) != 3:
                     if HttpVersion.h11 not in supported_svn:
@@ -946,11 +942,12 @@ class AsyncProxyManager(AsyncPoolManager):
             str_proxy_url = proxy_url
         proxy = parse_url(str_proxy_url)
 
-        if proxy.scheme not in ("http", "https"):
+        if proxy.scheme not in ("http", "https", *_MASQUE_SCHEMES):
             raise ProxySchemeUnknown(proxy.scheme)
 
+        is_masque = proxy.scheme in _MASQUE_SCHEMES
         if not proxy.port:
-            port = port_by_scheme.get(proxy.scheme, 80)
+            port = 443 if is_masque else port_by_scheme.get(proxy.scheme, 80)
             proxy = proxy._replace(port=port)
 
         self.proxy = proxy
@@ -969,6 +966,15 @@ class AsyncProxyManager(AsyncPoolManager):
 
         super().__init__(num_pools, headers, **connection_pool_kw)
 
+        if is_masque:
+            try:
+                from ..contrib.masque import pool_classes
+            except ImportError as e:
+                raise ProxySchemeUnknown(proxy.scheme) from e
+            self.pool_classes_by_scheme = pool_classes(
+                proxy, self.proxy_config, asynchronous=True
+            )
+
     async def connection_from_host(
         self,
         host: str | None,
@@ -976,7 +982,9 @@ class AsyncProxyManager(AsyncPoolManager):
         scheme: str | None = "http",
         pool_kwargs: dict[str, typing.Any] | None = None,
     ) -> AsyncHTTPConnectionPool:
-        if scheme in {"https", "wss", "sse"}:
+        if scheme in {"https", "wss", "sse"} or (
+            self.proxy and self.proxy.scheme in _MASQUE_SCHEMES
+        ):
             return await super().connection_from_host(
                 host, port, scheme, pool_kwargs=pool_kwargs
             )
